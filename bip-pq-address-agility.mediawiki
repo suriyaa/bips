@@ -1,0 +1,752 @@
+<pre>
+  BIP: ?
+  Layer: Applications
+  Title: Multi-Algorithm Post-Quantum Address Agility
+  Authors: Suriyaa Sundararuban <bitcoin@suriyaa.de>
+  Status: Draft
+  Type: Informational
+  Assigned: ?
+  License: BSD-3-Clause
+  Discussion: 2026-12-03: https://groups.google.com/g/bitcoindev/c/5f2hUqD60ic
+              2026-12-06: https://groups.google.com/g/bitcoindev/c/EDM-16MGLRQ
+              2026-12-06: https://delvingbitcoin.org/t/separate-leaf-types-for-ecc-and-pqc-scripts/3288
+              2026-12-07: https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338
+  Requires: 173, 340, 341, 342, 350, 360
+</pre>
+
+== Introduction ==
+
+=== Abstract ===
+
+This document gives wallets and users a way to hold bitcoin across more than one cryptographic assumption, and to move away from any assumption that weakens. It is informational and changes no consensus rule.
+
+For each risk that post-quantum (PQ) and AI-assisted cryptanalysis pose to Bitcoin, it gives worked examples of mitigations that fit Bitcoin's actual design. Each example states the output type or wallet behavior it changes, whether it needs a soft fork, what it costs in witness bytes, weight and verification time, what it leaves unsolved, and who is working on it. It compares the options in one table and says which combination a conservative reviewer could support today.
+
+It also defines an advisory record and a response procedure for cryptographic break events. It describes, but does not take sides in, the open dispute over whether consensus should ever restrict spending conditions that are valid today.
+
+The document proposes one address type per post-quantum signature family, each on its own witness version, so that a wallet can hold coins under several assumptions and retire any one of them as a whole address type. It allocates nothing. Allocating witness versions is a consensus decision for the output-type BIPs, and the proposal is put forward for discussion. The document defines no leaf version or opcode. Where an idea needs one, it names the proposal and its authors.
+
+=== Copyright ===
+
+This document is licensed under the 3-clause BSD license.
+
+=== Motivation ===
+
+Bitcoin's signatures rest on the elliptic curve discrete logarithm problem over secp256k1. A large enough quantum computer running Shor's algorithm would solve it. In March 2026 Google Quantum AI estimated that a superconducting machine with fewer than 500,000 physical qubits could do so for a 256-bit curve in a few minutes <ref name="G1">Google Quantum AI, [https://research.google/blog/safeguarding-cryptocurrency-by-disclosing-quantum-vulnerabilities-responsibly/ Safeguarding cryptocurrency by disclosing quantum vulnerabilities responsibly], 31 Mar 2026, which links the whitepaper</ref>. No machine of that size exists today.
+
+Quantum computers are not the only concern. In July 2026 an AI-assisted attack halved the key strength of HAWK, a lattice signature in NIST's third round, and its authors withdrew it the next day <ref name="ANTH">Anthropic, [https://www.anthropic.com/research/discovering-cryptographic-weaknesses Discovering cryptographic weaknesses with Claude], 28 Jul 2026</ref><ref name="NIST-R3">NIST, [https://csrc.nist.gov/projects/pqc-dig-sig/round-3-additional-signatures Round 3 Additional Signatures], updated 2026, which records the HAWK withdrawal</ref>. In December 2026 U.S. agencies urged an immediate move to PQC after disclosures by AI companies, and NIST promised a more aggressive deprecation timeline <ref name="N1">NSA, [https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/ NSA Advises Immediate Transition to Post-Quantum Cryptography to Protect National Security Systems], 2 Dec 2026</ref><ref name="NIST-ST">NIST, [https://www.nist.gov/pqc/nist-statement-implications-recent-research-cryptographic-security NIST Statement on Implications of Recent Research on Cryptographic Security], 3 Dec 2026</ref>. No public result touches secp256k1.
+
+Exposure is what turns this into a Bitcoin problem. Public keys already sit on chain for about a third of the value in the UTXO set, as the Background section shows. Signature schemes cannot be swapped under an existing output. Wallets therefore need to hold funds across more than one assumption and to move between assumptions when one weakens. Broader context on resource estimates, AI-assisted cryptanalysis, government deadlines, the NIST standards and quantum key distribution is in the discussion thread and is left out of this document.
+
+==== Developer Commitments ====
+
+On 3 December 2026 Pieter Wuille posted a joint statement to Delving Bitcoin, signed by Antoine Poinsot, Cory Fields, Greg Sanders, Jonas Nick, Matt Corallo, Michael Ford, Mark "Murch" Erhardt, Pieter Wuille and Tim Ruffing as individuals. They made PQ signatures their top priority and said they intend to draft, by the end of January 2027, a PQ signature scheme, its integration into Script and at least one new output type. They wrote that they know of no concrete attack and hold no non-public information <ref name="ML1">Murch et al., [https://groups.google.com/g/bitcoindev/c/5f2hUqD60ic Joint statement on post-quantum signature prioritization], bitcoindev, 3 Dec 2026, with an [https://gnusha.org/pi/bitcoindev/c95c51cb-3826-40c8-9945-f6487ccfaeaf@murch.one/ archive copy]</ref><ref name="OP434">[https://bitcoinops.org/en/newsletters/2026/12/04/ Bitcoin Optech Newsletter #434], 4 Dec 2026</ref>. One reply added an unaudited regtest prototype with measured sizes, which this document uses <ref name="DK1">DarkincStudio, [https://github.com/DarkincStudio/bitcoin-pq-softfork bitcoin-pq-softfork], regtest prototype of BIP 360 P2MR plus post-quantum signature opcodes for Bitcoin Core v32.1</ref>.
+
+Four days later the same group, joined by Andrew Poelstra, published a design <ref name="DESIGN">A. Poinsot, with A. Poelstra, C. Fields, G. Sanders, J. Nick, M. Corallo, M. Ford, M. Erhardt, P. Wuille and T. Ruffing, [https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338 Design for a Bitcoin cryptography upgrade], Delving Bitcoin, 7 Dec 2026, 22:53 UTC. The post lists co-authors by first name only. Full names here follow secondary reports and should be checked against the BIP drafts when they appear.</ref>. In summary:
+
+* Output type: a new output that commits to the root of a Merkle tree of scripts, like P2MR, with no key path.
+* PQC leaves: a first leaf version whose signatures are SHRINCS alone or a hybrid of SHRINCS and P-521.
+* ECC leaves: a second leaf version whose signatures are P-521 only. A tripwire built on a P-521 NUMS point writes into consensus the expectation that these leaves will be disabled if P-521 is broken.
+* Wallet rule: every output must carry at least one SHRINCS spending path.
+* Exclusions: no secp256k1 path and no ML-DSA. The authors cite the recent lattice results and the youth of non-hash-based schemes.
+* Legacy coins: the group takes no position on freezing or burning them.
+
+The post names no witness version and no leaf-version numbers. BIP drafts with code are to follow.
+
+Replies in the first eight hours already push back. The participants jamesob and Specter1 ask for a secp256k1 option. Robin Linus asks for a zero-knowledge proof of the claimed break before any consensus change. Two participants, benthecarman and cmd, call the design over-engineered <ref name="DESIGN" />.
+
+This document is a wallet-side companion to that work and does not choose a signature scheme. It differs from the design on one point. The design puts every algorithm in a leaf of one output type. This document proposes one address type per signature family instead. The Address Prefixes section gives the reasons and the costs.
+
+=== Scope ===
+
+The document covers terminology, background on output types and exposure, signature sizes and verification cost, a catalog of Bitcoin-specific mitigations with costs, a recommended wallet profile, an advisory format, deployment tiers, and ecosystem and privacy considerations.
+
+It does not define a signature scheme, opcode, leaf version or output type. It proposes a witness-version registry for discussion and allocates nothing. It describes legacy-coin proposals such as [[bip-0361.mediawiki|BIP 361]] and Hourglass V2 and takes no side on them. It contains no activation mechanism. No algorithm is promised to stay secure.
+
+=== Terminology ===
+
+* CRQC: cryptographically relevant quantum computer
+* Long and short exposure: as defined in [[bip-0360.mediawiki|BIP 360]]
+* Assumption set: the hardness assumptions a spending path relies on, for example the ECDLP on secp256k1, SHA-256 preimage resistance or Module-LWE
+* Cryptographic break event (CBE): a public result that reduces the security of a signature scheme or hash function used by Bitcoin addresses
+* Algorithm-diverse address set (ADAS): addresses of one owner that rely on at least two different assumption sets or leaf types
+* Hybrid: a spending condition that requires both a classical and a PQ signature
+
+Appendix B lists further abbreviations.
+
+== Background ==
+
+=== Address Types and Public-Key Exposure ===
+
+{| class="wikitable"
+! Output type !! Address prefix !! Vulnerable to long-exposure attack
+|-
+| P2PK || none (raw script) || Yes, the public key is in the output
+|-
+| P2PKH || <code>1</code> || No*
+|-
+| P2MS (bare multisig) || none (raw script) || Yes, the public keys are in the output
+|-
+| P2SH || <code>3</code> || No*
+|-
+| P2WPKH || <code>bc1q</code> || No*
+|-
+| P2WSH || <code>bc1q</code> (longer) || No*
+|-
+| P2TR (Taproot) || <code>bc1p</code> || Yes, the tweaked key is in the output
+|-
+| P2MR (proposed in [[bip-0360.mediawiki|BIP 360]]) || <code>bc1z</code> || No*
+|}
+
+<nowiki>*</nowiki> Hash-committed types become vulnerable whenever a script reveals a public key, for example on address reuse. Extended public keys and descriptors also reveal quantum-vulnerable key information <ref name="BIP360">[[bip-0360.mediawiki|BIP 360]], Pay-to-Merkle-Root (P2MR)</ref>. Even hash-committed outputs are exposed while a spend sits unconfirmed, and only PQ signatures can close that window <ref name="BIP360" />.
+
+A census at block 975,019 found 7,164,754 BTC, 35.6% of the value in the UTXO set, in outputs whose public key or script is already public. Of that, 1,937,232 BTC sits in P2TR, P2PK and bare multisig outputs, where the plain keys are in the output itself <ref name="OP434" />. P2PK outputs alone held 1,714,619 BTC <ref name="SG1">[https://satoshigazette.org/stories/nine-bitcoin-developers-make-post-quantum-signatures-their-top-priority-and-inte Nine Bitcoin Developers Make Post-Quantum Signatures Their Top Priority], Satoshi Gazette, 4 Dec 2026</ref>.
+
+=== Encoding Limits ===
+
+[[bip-0173.mediawiki|BIP 173]] caps a Bech32 string at 90 characters and a witness program at 2 to 40 bytes. Segwit addresses are therefore 14 to 74 characters long, and version 0 addresses are 42 or 62 <ref name="BIP173">[[bip-0173.mediawiki|BIP 173]], Base32 address format for native v0-16 witness outputs</ref>. [[bip-0350.mediawiki|BIP 350]] defines Bech32m for version 1 and above <ref name="BIP350">[[bip-0350.mediawiki|BIP 350]], Bech32m format for v1+ witness addresses</ref>.
+
+PQ public keys and signatures run from hundreds to thousands of bytes, so a PQ output cannot carry a key in its address. It has to commit to the key by hash or Merkle root, as P2MR commits to a 32-byte script-tree root <ref name="BIP360" />. This is why the document speaks of address types and leaf types, not of keys embedded in addresses.
+
+== Specification ==
+
+Everything in this section is a recommendation. Nothing here is a consensus rule.
+
+=== Break Events and Advisories ===
+
+==== Response Levels ====
+
+{| class="wikitable"
+! Level !! Trigger (examples) !! Recommended wallet response
+|-
+| L0 Watch || New resource estimates, draft PQ BIPs, vendor advisories || Inventory address types, stop address reuse, keep software current
+|-
+| L1 Advisory || Published weakening of a scheme in use, or a credible but unconfirmed attack || Stop sending to and receiving on affected types, begin moving funds to a different assumption set
+|-
+| L2 Break || Practical, independently reproduced attack || Migrate immediately to a type that does not rely on the broken primitive
+|}
+
+Bitcoin has no authority that can declare a break event. Wallet vendors SHOULD publish which sources they monitor and which thresholds they apply. Automatic triggers are discussed in the Tripwire thread <ref name="TEETH" />, the leaf-type thread <ref name="D1">P. Wuille (sipa), [https://delvingbitcoin.org/t/separate-leaf-types-for-ecc-and-pqc-scripts/3288 Separate leaf types for ECC and PQC scripts], Delving Bitcoin, 6 Dec 2026, with replies by conduition, tidwell, Jonas Nick, Sjors Provoost, gducharme, shinobi, Jonny1000, Razor and cryptoquick.</ref> and the 7 December design <ref name="DESIGN" />. A secondary overview, which its publisher describes as AI-assisted, lists further proposals <ref name="KB1">[https://knowingbitcoin.com/bitcoin-post-quantum-proposals/ Bitcoin's Post-Quantum Proposals], Knowing Bitcoin, 6 Dec 2026. Secondary.</ref>. Wallets SHOULD record, per address, the family, algorithm identifier and leaf type it depends on.
+
+==== Advisory Record ====
+
+Advisories SHOULD be publishable as a JSON object with these fields:
+
+* ''id'': string
+* ''issued'': ISO 8601 timestamp
+* ''level'': L0, L1 or L2
+* ''affected_primitives'': list, for example ecdsa-secp256k1 or ml-dsa-44
+* ''affected_output_types'': list
+* ''evidence'': list of URLs or DOIs
+* ''issuer'': string
+* ''supersedes'': optional list of ids
+* ''recommended_action'': string
+* ''reviewed_by'': list
+
+Wallets SHOULD show the issuer and the evidence to the user. They SHOULD NOT act automatically on an L2 advisory without at least two independent evidence entries. Appendix A has an example. The field set is a proposal of this document and not an existing standard.
+
+=== Signature Sizes and Verification Cost ===
+
+==== Signature Sizes and Measured Costs ====
+
+Sizes in bytes are 64 for Schnorr, 548 to 4,619 for SHRINCS stateful with a 5,777-byte stateless fallback <ref name="SHRINCS-BIP" />, about 666 for Falcon-512 <ref name="DK1" />, 2,420 for ML-DSA-44, 3,309 for ML-DSA-65 <ref name="FIPS204">NIST, [https://csrc.nist.gov/pubs/fips/204/final FIPS 204, Module-Lattice-Based Digital Signature Standard (ML-DSA)], 13 Aug 2024, [https://doi.org/10.6028/NIST.FIPS.204 doi:10.6028/NIST.FIPS.204]</ref> and 7,856 for SLH-DSA-128s <ref name="FIPS205">NIST, [https://csrc.nist.gov/pubs/fips/205/final FIPS 205, Stateless Hash-Based Digital Signature Standard (SLH-DSA)], 13 Aug 2024, [https://doi.org/10.6028/NIST.FIPS.205 doi:10.6028/NIST.FIPS.205]</ref>. A news summary gives the same figures <ref name="TT1">[https://www.techtimes.com/articles/332241/20261204/bitcoin-quantum-resistant-upgrade-jeremy-rubin-proposes-four-opcodes-not-one-signature-scheme.htm Jeremy Rubin Proposes Four Opcodes], TechTimes, 4 Dec 2026</ref>. An unaudited regtest prototype of P2MR with PQ opcodes reports measured spends with one input and one output, compared with a 444 WU P2TR key-path spend <ref name="ML1" /><ref name="DK1" />.
+
+{| class="wikitable"
+! Scheme (prototype opcode) !! Public key (bytes) !! Signature (bytes) !! Spend weight !! Spend vsize !! Verify time (single core, portable build)
+|-
+| [[bip-0340.mediawiki|BIP 340]] Schnorr (reference, P2TR key path) || 32 || 64 || 444 WU || about 111 vB || 27 to 34 microseconds
+|-
+| ML-DSA-44 (<code>OP_CHECKMLSIG</code>) || 1,312 || 2,420 || 4,156 WU (about 9.4x) || 1,039 vB || 67 to 73 microseconds
+|-
+| SLH-DSA-SHA2-128s (<code>OP_CHECKSLHSIG</code>) || 32 || 7,856 || 8,307 WU (about 18.7x) || 2,077 vB || 476 to 514 microseconds
+|-
+| Falcon-512 padded (<code>OP_CHECKFALCONSIG</code>) || 897 || 666 || 1,986 WU (about 4.5x) || 497 vB || 34 to 37 microseconds
+|}
+
+The figures come from the prototype's author and are unaudited. They depend on the prototype's opcode encodings, which its author calls proposals and not standards <ref name="DK1" />. This document's author did not reproduce the measurements.
+
+Bitcoin's stack-item limit today is 520 bytes, and almost no PQ scheme fits in it <ref name="STACK" />. Risk 6 in the Bitcoin-Specific Mitigations section compares raising the limit in a new leaf version (CHECKSIGMUX) with restricting a few opcodes.
+
+==== Throughput and Verification Cost ====
+
+Blockstream estimated in May 2026 that a chain where every signature used a compact SHRINCS path of about 580 bytes would manage up to about 3 tx/s, against about 6.5 for Schnorr, 0.5 for ML-DSA at NIST level 3 and 0.36 for SLH-DSA. The estimate assumes 2.27 inputs and 2.64 outputs per transaction <ref name="BS-SHRINCS" />. The same post lists verification cost as one of six failure modes and sets a design goal of no more verification time than SLH-DSA <ref name="BS-SHRINCS" />.
+
+The prototype's own review found a denial-of-service issue from 8,000-byte elements and signature re-use. A large-element rule and a signature cache cut a worst-case block from about 2.9 s to 0.26 s <ref name="DK1" />. The varops budget of BIP 440 and the restored opcodes of BIP 441 (Tapleaf 0xC2) are drafts in the repository, and one proposal would make a PQ leaf depend only on BIP 440 <ref name="README">[https://github.com/bitcoin/bips/blob/master/README.mediawiki bitcoin/bips README]</ref><ref name="OP434" />. Any future PQ opcode has to deal with this cost, and this document says nothing more about it.
+
+=== Bitcoin-Specific Mitigations ===
+
+This section takes each risk in turn and gives at least one worked example. Every example uses the same five labels:
+
+* Changes: the output type, script path or wallet behavior affected.
+* Consensus: whether a soft fork is needed, or whether the example works under today's consensus and relay rules.
+* Cost: witness bytes, weight, fees and verification time.
+* Leaves unsolved: what the example breaks or does not fix.
+* Owners: who works on it, with the primary source.
+
+Unless a footnote says otherwise, the throughput and size figures below come from one simple model. A spend has one input and one output, the output carries a 32-byte witness program, and the script tree has depth 1. The non-witness part is 94.5 vB. The witness holds a signature push, a leaf script that pushes the key and calls a signature opcode, and a 33-byte control block. The model reproduces the regtest prototype's measured 1,039 vB for ML-DSA-44 and 2,077 vB for SLH-DSA-SHA2-128s to within one vbyte <ref name="DK1" />, and BIP 360's 135-byte Schnorr leaf witness <ref name="BIP360" />. Throughput is
+<math display="block">\text{tx/s} = \frac{10^6\ \text{vB per block}}{\text{vB per tx} \times 600\ \text{s}}</math>
+with all block space used by that one kind of spend. Real transactions have more inputs and outputs, so treat these numbers as upper bounds for comparison and not as forecasts. Blockstream's May 2026 estimates assume an average of 2.27 inputs and 2.64 outputs and so come out lower: about 6.5 tx/s for Schnorr, up to about 3 tx/s for a compact SHRINCS path of about 580 bytes, about 0.5 for ML-DSA at NIST level 3 and 0.36 for SLH-DSA <ref name="BS-SHRINCS">J. Nick, [https://blog.blockstream.com/op_checkshrincs-a-hash-based-signature-opcode-for-post-quantum-bitcoin/ OP_CHECKSHRINCS: A Hash-Based Signature Opcode for Post-Quantum Bitcoin], Blockstream Research, 12 May 2026. Its SHRINCS sizes predate the August draft specification.</ref>.
+
+{| class="wikitable"
+! Spend from a depth-1 leaf !! Signature (bytes) !! Public key (bytes) !! About vB per tx !! About tx/s
+|-
+| BIP 340 Schnorr leaf in P2MR || 64 || 32 || 130 || 12.8
+|-
+| SHRINCS stateful, smallest || 548 || 48 || 255 || 6.5
+|-
+| SHRINCS stateful, largest || 4,619 || 48 || 1,272 || 1.3
+|-
+| SHRINCS stateless || 5,777 || 48 || 1,562 || 1.1
+|-
+| SLH-DSA-SHA2-128s || 7,856 || 32 || 2,078 || 0.8
+|-
+| ML-DSA-44 || 2,420 || 1,312 || 1,039 || 1.6
+|}
+
+Signature and key sizes for SHRINCS come from its draft specification <ref name="SHRINCS-BIP">SHRINCS Working Group, [https://github.com/SHRINCS/shrincs-bip/blob/main/SHRINCS.md SHRINCS: a semi-stateful hash-based signature scheme for Bitcoin], draft specification, and conduition, [https://groups.google.com/g/bitcoindev/c/HbVboXIFiG8 SHRINCS first draft], bitcoindev, 26 Aug 2026. The draft says not to use it in production.</ref>, and the others come from the prototype and FIPS 204 and 205 <ref name="DK1" /><ref name="FIPS204" /><ref name="FIPS205" />. The 7 December design does not specify a P-521 signature encoding, so P-521 leaves are left out of the table. Their size is unknown until a BIP defines it <ref name="DESIGN" />.
+
+==== Risk 1: Public Keys Already on Chain ====
+
+A census at block 975,019 found 7,164,754 BTC, 35.6% of UTXO-set value, in outputs whose key or script is already public. Of that, 1,937,232 BTC sits in P2TR, P2PK and bare multisig outputs, where plain keys are in the output itself <ref name="CENSUS">duncan0k, [https://delvingbitcoin.org/t/how-much-btc-sits-behind-keys-or-scripts-already-on-chain-block-975-019/3088 How much BTC sits behind keys or scripts already on chain (block 975,019)], Delving Bitcoin, with method at [https://github.com/duncan0k/btc-exposure-index btc-exposure-index]. Summarized in [https://bitcoinops.org/en/newsletters/2026/12/04/ Bitcoin Optech Newsletter #434].</ref>.
+
+===== Example 1a: Move to an Unspent Hash-Committed Output =====
+
+* Changes: wallet behavior. The wallet sweeps coins from P2PK, bare multisig, P2TR and any reused address into a fresh P2WPKH or P2WSH output whose key has never appeared on chain, and never reuses it.
+* Consensus: works today under consensus and standard relay.
+* Cost: one ordinary spend per output moved. A P2WPKH input is about 68 vB.
+* Leaves unsolved: the key is revealed again at the next spend, so this protects only against long-exposure attacks <ref name="BIP360" />. It gives no protection if the xpub has leaked, because a quantum attacker with an xpub can derive every non-hardened child key <ref name="CC25">A. Milton and C. Shikhelman, [https://chaincode.com/bitcoin-post-quantum.pdf Bitcoin and Quantum Computing: Current Status and Future Directions], Chaincode Labs, May 2025, section 4 (xpubs) and section 7 (migration).</ref>. It does nothing for P2PK coins whose owners are absent.
+* Owners: no proposal needed. The census above gives the target set <ref name="CENSUS" />.
+
+===== Example 1b: Merkle-Root Output with a Mandatory Hash-Based Leaf =====
+
+* Changes: a new output type. A P2MR-style output has no key path, so no elliptic-curve point is on chain before the spend <ref name="BIP360" />. Under the 7 December design the wallet commits to at least one SHRINCS leaf and optionally to P-521 leaves <ref name="DESIGN" />.
+* Consensus: soft fork. [[bip-0360.mediawiki|BIP 360]] defines the output type as witness version 2. A PQ signature opcode or leaf version is a further soft fork, possibly deployed together.
+* Cost: a P2MR Schnorr leaf spend is 69 bytes of witness larger than a P2TR key-path spend at depth 1, and 32 bytes smaller than the equivalent P2TR script-path spend <ref name="BIP360" />. The SHRINCS rows in the table above give the PQ cost.
+* Leaves unsolved: coins that are never moved. Short-exposure attacks on any ECC leaf that is used.
+* Owners: Hunter Beast, Ethan Heilman and Isabel Foxen Duke for [[bip-0360.mediawiki|BIP 360]], merged into the BIPs repository on 11 February 2026 <ref name="BIP360" />. The ten authors of the 7 December design <ref name="DESIGN" />.
+
+===== Example 1c: Rate-Limit P2PK Spends (Hourglass V2) =====
+
+* Changes: consensus rules for spends from P2PK outputs. Only one P2PK output may be spent per block. If it holds more than 1 BTC, the transaction must return at least the amount minus 1 BTC to the same P2PK script. New P2PK outputs can be created only to a script that is being spent <ref name="HG2">H. Beast and M. Casey, [https://github.com/cryptoquick/bips/blob/hourglass-v2/bip-hourglass-v2.mediawiki Hourglass spending rules, version 2], draft without a number, and M. Casey, [https://groups.google.com/g/bitcoindev/c/0E1UyyQIUA0 Hourglass V2 Update], bitcoindev, 10 Feb 2026.</ref>.
+* Consensus: soft fork.
+* Cost: no extra witness bytes. Capacity is the cost, as computed below.
+* Leaves unsolved: it does not stop theft. It slows the rate at which stolen coins can reach the market. Legitimate owners face the same limit and must bid for the one slot per block.
+* Owners: Hunter Beast and Michael Casey. Jameson Lopp called the 1 BTC figure arbitrary, and another participant asked the authors to withdraw it as "plunge protection" <ref name="HG2" />. BIP 361's authors support an Hourglass-style rule for P2PK because no rescue protocol is known for P2PK <ref name="BIP361">J. Lopp, C. Papathanasiou, I. Smith, J. Ross, S. Vaile and P.-L. Dallaire-Demers, [[bip-0361.mediawiki|BIP 361]], Post Quantum Migration and Legacy Signature Sunset, Draft, assigned 11 Feb 2026, merged 14 Apr 2026.</ref>.
+
+At 144 blocks a day, the roughly 1.7 million BTC that Hourglass V2 counts in P2PK outputs would need
+<math display="block">\frac{1.7 \times 10^6\ \text{BTC}}{144\ \text{BTC/day} \times 365.25\ \text{days/yr}} \approx 32.3\ \text{years}</math>
+to move, which matches the proposal's own figure of more than 32 years <ref name="HG2" />.
+
+===== Example 1d: Rescue Paths Based on a Knowledge Asymmetry =====
+
+A rescue path lets the real owner spend a legacy output after ECC spends are restricted, by proving something a quantum attacker cannot compute. Several participants call this secret a knowledge asymmetry <ref name="KA">shinobimonkey, [https://groups.google.com/g/bitcoindev/c/gtxpSxgG7E4 Quantum Recovery Of Hashed Address Secured Coins With No Confiscatory Risk], bitcoindev, Jul 2026, also [https://delvingbitcoin.org/t/post-quantum-recovery-of-hashed-addresses-with-no-confiscatory-risk/2714 on Delving Bitcoin], with replies by conduition.</ref>. Four kinds are under discussion.
+
+* BIP 32 seed proof: a zero-knowledge proof that a Taproot output key came from a BIP 32 seed through a BIP 86 path. Olaoluwa Osuntokun built a zk-STARK proof of concept. He reports a proof of about 1.7 MB, verified in about 1.8 seconds with about 32 MB of memory, and calls it far from optimized <ref name="ROAS">O. Osuntokun, [https://groups.google.com/g/bitcoindev/c/Q06piCEJhkI Post-Quantum BIP-86 Recovery via zk-STARK Proof of BIP-32 Seed Knowledge], bitcoindev, 8 Apr 2026.</ref>. The proof works only with hardened derivation above the revealed key, and only for owners who still hold the seed.
+* Hash preimage: an unspent P2PKH or P2WPKH output hides its key behind HASH160. The same idea covers keys derived by hashing a secret, such as Casascius minikeys, whose private key is the SHA-256 of the printed string. Whether a minikey path should be whitelisted in consensus is disputed in the physical-bitcoin thread <ref name="EDM" />.
+* Taproot script path: a P2TR output whose internal key commits to a script tree can still be opened through that tree if key-path spends are disabled. Tim Ruffing proved that a quantum attacker needs at least about 2<sup>81</sup> SHA-256 evaluations to open a Taproot output to an unexpected Merkle root <ref name="RUF25">T. Ruffing, [https://eprint.iacr.org/2025/1307 The Post-Quantum Security of Bitcoin's Taproot as a Commitment Scheme], IACR ePrint 2025/1307, with [https://groups.google.com/g/bitcoindev/c/ydE5u5C0xVc a summary on bitcoindev], 23 Jul 2025.</ref>. This protects only outputs that committed to a PQ-capable leaf before the break.
+* Commit-delay-reveal: the owner first commits to a hash of the vulnerable key and a new PQ key, waits, then reveals. Chaincode's report says it likely needs two soft forks, that the commit must be paid from quantum-safe funds, and that it cannot help keys already revealed <ref name="CC25" />. Tadge Dryja proposed a recovery framework built on eras, with proofs of essential secrets until two years after Q-day <ref name="DRYJA">T. Dryja, [https://delvingbitcoin.org/t/post-quantum-recovery-framework/3099 Post-quantum recovery framework], Delving Bitcoin, Nov 2026, summarized in [https://bitcoinops.org/en/newsletters/2026/12/04/ Bitcoin Optech Newsletter #434].</ref>.
+
+For all four:
+
+* Consensus: soft fork, normally bundled with a restriction on ECC spends such as Phase B of [[bip-0361.mediawiki|BIP 361]] <ref name="BIP361" />.
+* Cost: proof size and verification time, which are far above a signature today. A 1.7 MB proof carried as witness data would take about 42% of a block's 4 million weight units, so it would need its own resource rule or a much smaller proof system.
+* Leaves unsolved: P2PK and raw-key outputs with no hidden secret, and owners who lost the secret. BIP 361's authors write that restricting ECC spends would be "at most mildly confiscatory" only if rescue protocols cover the majority of supply, and that this "remains to be seen" <ref name="BIP361" />.
+* Owners: as cited. The underlying dispute is set out in the Legacy Coins subsection below.
+
+==== Risk 2: Short Exposure While a Spend Is Unconfirmed ====
+
+Every spend that reveals an ECC key is open to a fast enough attacker until it confirms. Hash commitments do not help here. Only a PQ signature, or a construction that hides the key until it is too late to use, closes this window <ref name="BIP360" />.
+
+===== Example 2a: Hash-Based Locks Under Today's Rules =====
+
+Three systems lock coins behind hash-based one-time signatures without a soft fork. They are research code. None has had an independent audit that this document could find.
+
+{| class="wikitable"
+! System !! Authors !! Relay !! Reported cost !! Reported security !! Status
+|-
+| QSB || Avihu Levy, StarkWare, paper of 9 Apr 2026 || Direct to miner || About $75 to $150 of cloud GPU per spend at launch || About 118-bit second-preimage resistance against a Shor-capable attacker || Secondary sources only, paper not reviewed <ref name="QSB">A. Levy, Quantum-Safe Bitcoin Transactions Without Softforks, Apr 2026. Secondary: [https://www.theblock.co/news/ecosystems/2026-04-10-starkware-quantum-safe-bitcoin-396987 The Block], [https://bitcoinmagazine.com/news/bitcoin-could-be-quantum-safe Bitcoin Magazine]. The paper itself was not reviewed for this document.</ref>
+|-
+| PQB || Oren Yomtov, Fireblocks, 1 Dec 2026 || Non-standard, mined through MARA Slipstream || About $3 of GPU per spend, 4,696-byte locking script, 1,508 vB example spend, minimum deposit 40,000 sats || NIST Level 1, 128 bits classical and 64 under Grover, hybrid with ECDSA || Unaudited, repository reviewed <ref name="PQB">O. Yomtov, [https://www.fireblocks.com/blog/post-quantum-bitcoin-pqb-launch Introducing Post-Quantum Bitcoin], Fireblocks, 1 Dec 2026</ref><ref name="PQB-GH">Fireblocks Labs, [https://github.com/fireblocks-labs/pqb pqb repository], README and whitepaper directory, reviewed 8 Dec 2026.</ref>
+|-
+| PQSB || Espresso Systems, 4 Dec 2026 || SegWit PQSB fits standard P2WSH relay limits. Legacy PQSB is non-standard and goes to a miner directly || About 2<sup>27.5</sup> signing trials at the 80-bit level for SegWit PQSB, which the README puts at about 0.03 s. Press reports give mainnet fees of $1.25 to $4.12 || New vaults default to 80 bits of classical forgery security for SegWit PQSB and 124 bits for Legacy PQSB. The README advises 80 bits or more for real value || Unaudited research code, as its README states. One SegWit spend at 80 bits was mined in block 978,456 <ref name="PQSB">Espresso Systems, [https://github.com/EspressoSystems/pqsb pqsb repository], README reviewed 8 Dec 2026. Fees from secondary reports, for example [https://www.theblock.co/news/ecosystems/2026-12-04-espresso-reveals-quantum-safe-bitcoin-method-behind-unusual-mainnet-transaction-450625 The Block], 4 Dec 2026.</ref>
+|}
+
+* Changes: a new script template inside existing output types (bare script for PQB, P2WSH for PQSB-SegWit).
+* Consensus: works under today's consensus. Only PQSB-SegWit is reported to meet standard relay policy.
+* Cost: see the table. Each lock is single-use.
+* Leaves unsolved: direct-to-miner submission concentrates trust in a few pools. PQSB's default SegWit level of 80 bits is far below NIST Level 1 and below the roughly 2<sup>96</sup> SHA-256 evaluations per year the network performs today <ref name="RUF25" />. No mainstream wallet supports any of the three. Fireblocks itself says a soft fork is the best long-term answer <ref name="PQB" />.
+* Owners: as listed.
+
+===== Example 2b: A PQ Signature Leaf =====
+
+This is Example 1b used for its spend path. A SHRINCS signature in the PQC leaf removes the short-exposure window because no ECC signature is needed <ref name="DESIGN" />. Its cost is in the size table above.
+
+==== Risk 3: A PQ Assumption Breaks ====
+
+HAWK was withdrawn on 29 July 2026 after an AI-assisted attack <ref name="NIST-R3" /><ref name="ANTH" />. Anthropic's lattice papers of 30 November are asymptotic and do not threaten ML-DSA parameter sets in practice, according to their own README and to NIST <ref name="SG1" /><ref name="NIST-ST" />. Even so, the 7 December design left out ML-DSA for this reason <ref name="DESIGN" />.
+
+===== Example 3a: Separate, Disableable Leaf per New Assumption =====
+
+* Changes: leaf versions. A scheme that adds a new computational assumption, such as a lattice scheme, gets its own leaf version with its own tripwire, so it can be disabled without touching other leaves. Hash-based schemes whose security reduces to SHA-256 sit in the PQC leaf. Pieter Wuille proposed this on 6 December <ref name="D1" />.
+* Consensus: soft fork for each new leaf version, and another to disable one.
+* Cost: more leaves in the tree. Each extra tree level adds 32 bytes to the control block of every leaf.
+* Leaves unsolved: a user whose only PQ path is the broken scheme. That is why every output is expected to carry an unconditional hash-based leaf <ref name="D1" /><ref name="DESIGN" />.
+* Owners: Pieter Wuille. Replies by Sjors Provoost, Razor and gducharme ask for future mandatory hybrids, three leaf worlds when ML-DSA is used, and composites across independent PQ families <ref name="D1" />.
+
+===== Example 3b: Hybrid Composition =====
+
+* Changes: the signature format inside one leaf. An AND hybrid requires both an ECC and a PQ signature. An OR policy, by contrast, is only as strong as its weakest branch, so it is not a hybrid in this document's sense.
+* Consensus: soft fork, as part of the PQC leaf definition.
+* Cost: the sum of both signatures. With a P-521 component the extra size is unknown until an encoding is fixed.
+* Construction: plain concatenation is unforgeable while either scheme holds, but malleable once one breaks. The sequential combiner signs the message with ECC and then signs the message together with the ECC signature with the PQ scheme. It is non-malleable and unforgeable while the PQ scheme holds, and unforgeable while ECC holds. Bird of Prey 2 saves 32 bytes but is not black-box. Wuille judged that saving not worth the complexity <ref name="D1" /><ref name="BOP2">P. Wuille, [https://delvingbitcoin.org/t/bird-of-prey-2-non-malleable-schnorr-pq-signatures/2514 Bird of Prey 2: non-malleable Schnorr + PQ signatures], Delving Bitcoin, on a EuroCrypt 2026 paper.</ref>.
+* Leaves unsolved: bugs that both halves share. Sjors Provoost doubts the combiner's assumption when a PQ scheme with more complex assumptions breaks first <ref name="D1" />.
+* Owners: Pieter Wuille, conduition and the 7 December authors.
+
+With ''E'' the ECC scheme and ''P'' the PQ scheme, the sequential combiner is
+<math display="block">\sigma_E = \mathrm{Sign}_E(m), \qquad \sigma_P = \mathrm{Sign}_P(m \,\Vert\, \sigma_E)</math>
+and a verifier checks both signatures <ref name="D1" />.
+
+==== Risk 4: Lost or Copied Signing State ====
+
+SHRINCS has a stateful path that produces 548 to 4,619 byte signatures and a stateless path that produces 5,777 byte signatures. A stateful one-time key that signs twice can leak enough for a forgery <ref name="SHRINCS-BIP" />.
+
+===== Example 4a: Wallet State Rules =====
+
+* Changes: wallet and signer behavior only.
+* Consensus: none needed beyond the PQ leaf itself.
+* Rules this document recommends:
+** A signer MUST use the stateless path whenever it cannot prove its state is current, for example after restoring from a seed, after a firmware update or after cloning a device.
+** A signer MUST persist the state advance before it releases a stateful signature.
+** A leaf SHOULD have one signing device. The participant weikengchen recommended one device per PQC leaf to avoid one-time key reuse when keys are shared <ref name="DESIGN" />.
+** RBF and CPFP replacements MUST NOT re-sign the same input with a fresh stateful one-time key unless the state tracks the earlier signature. BIP 360 warns that replacement flows can leak one-time keys <ref name="BIP360" />.
+* Cost: falling back to the stateless path costs about 1,300 extra vB per input compared with the smallest stateful signature, from the table above.
+* Leaves unsolved: a device that is cloned without the wallet knowing. Jonas Nick has said wallets must enforce the fallback automatically, because users cannot be expected to manage state <ref name="SHRINCS-NEWS">Statements by Jonas Nick reported by [https://decrypt.co/383666/meet-shrincs-bitcoin-emerging-frontrunner-post-quantum-signature Decrypt]. Secondary.</ref>.
+* Owners: the SHRINCS Working Group. A security analysis by Mikhail Kudinov reports 121.4 to 122.7 bits of classical security under three unproven assumptions <ref name="OP434" />. SHRINCS's stateless part uses a non-standard SLH-DSA parameter set with a 2<sup>40</sup> signature budget <ref name="SHRINCS-BIP" />. NIST's draft SP 800-230 adds SLH-DSA parameter sets only for a limit of 2<sup>24</sup> signatures per key, which conduition told the NIST forum is too small for this use <ref name="SP800230">NIST, [https://csrc.nist.gov/pubs/sp/800/230/ipd SP 800-230 (Initial Public Draft), Additional SLH-DSA Parameter Sets for Limited Signature Use Cases], 13 Apr 2026, and conduition, [https://groups.google.com/a/list.nist.gov/g/pqc-forum/c/hwJUAqx0HJA SLH-DSA non-standard chain lengths], pqc-forum, 24 May 2026.</ref>. The scheme's background is in Kudinov and Nick's survey <ref name="KN25">M. Kudinov and J. Nick, [https://eprint.iacr.org/2025/2203 Hash-based Signature Schemes for Bitcoin], IACR ePrint 2025/2203.</ref>.
+
+==== Risk 5: The ECC Leaf Breaks After Users Rely on It ====
+
+If an output type offers an ECC path and ECC later breaks, someone must disable that path. If nobody does, coins that use it are stolen. If someone does, coins with no other path are lost.
+
+===== Example 5a: Tripwire =====
+
+* Changes: consensus rules for ECC leaves in the new output type only. A NUMS point is fixed in the soft fork. If anyone produces a valid signature or discrete log for it, ECC paths in that output type are disabled from the next block <ref name="TEETH">P. Wuille, [https://groups.google.com/g/bitcoindev/c/aWYtPLVPZ3U Giving teeth to expected EC disabling: P2XX(-T)(-ML)], bitcoindev, 25 Jun 2026, with replies by Nagaev Boris, Sjors Provoost, conduition, Anthony Towns and Antoine Riard.</ref>. The 7 December design uses a P-521 NUMS point <ref name="DESIGN" />.
+* Consensus: soft fork, defined with the output type.
+* Cost: none for normal spends.
+* Leaves unsolved: Wuille and the design authors say it is not a security mechanism, because only a benign breaker would trigger it. Its purpose is to make disabling an expectation from the first day <ref name="DESIGN" />. Antoine Riard argued that a miner coalition aligned with a CRQC owner could withhold the trigger. Miner Lockdown, a second trigger by hashrate signaling, drew objections that a large classical theft could be mistaken for a quantum break <ref name="TEETH" />. On 7 December, the participant tidwell objected that any subjective disabling step would make Bitcoin Core developers an oracle <ref name="D1" />.
+* Owners: Pieter Wuille, with a prototype of proof relay by Sjors Provoost <ref name="TEETH" />.
+
+==== Risk 6: Verification Cost and the 520-Byte Stack Limit ====
+
+Almost no PQ signature fits in a 520-byte stack element. Raising the limit lets an attacker duplicate and hash large elements cheaply <ref name="STACK">conduition, [https://delvingbitcoin.org/t/handling-pq-signatures-on-the-stack/3128 Handling PQ signatures on the stack], Delving Bitcoin, Nov 2026, summarized in [https://bitcoinops.org/en/newsletters/2026/12/04/ Bitcoin Optech Newsletter #434].</ref>.
+
+===== Example 6a: Raise the Limit in a New Leaf Version (CHECKSIGMUX) =====
+
+* Changes: a leaf version, 0xc2, in which each public key carries a one-byte scheme flag, signature opcodes dispatch on that flag, and the stack-element limit rises from 520 to 6,000 bytes. Each scheme BIP supplies its own sigops cost <ref name="MUX">conduition, E. Heilman, M. Kudinov and notmike, [https://github.com/pqc-workgroup/CHECKSIGMUX/blob/main/leaf-version-0xc2.mediawiki CHECKSIG Multiplexer], draft without a number, version 0.0.1, in the pqc-workgroup/CHECKSIGMUX repository.</ref>.
+* Consensus: soft fork.
+* Cost: memory for a full stack rises from 520 KB to at most 6 MB. The draft relies on hash caching and copy-on-write duplication to bound CPU and memory, and notes those mitigations fail if mutation opcodes such as OP_CAT are later enabled <ref name="MUX" />.
+* Leaves unsolved: leaf version 0xc2 is also the leaf version of [[bip-0441.mediawiki|BIP 441]] <ref name="BIP441">R. Russell and J. Moik, [[bip-0441.mediawiki|BIP 441]], Restoration of disabled script (Tapleaf 0xC2), Draft, and [[bip-0440.mediawiki|BIP 440]], Varops Budget For Script Runtime Constraint, Draft, both assigned 25 Mar 2026.</ref>. Both cannot be deployed as written.
+* Owners: as listed.
+
+===== Example 6b: Restrict a Few Opcodes Instead =====
+
+* Changes: in the PQ leaf, opcodes that duplicate, hash or compare reject elements larger than 520 bytes. Signature opcodes accept large elements.
+* Consensus: soft fork, as part of the PQ leaf.
+* Cost: none for realistic policies.
+* Leaves unsolved: scripts that would need to hash or compare a signature. Pieter Wuille argued that realistic policies do not need this and that this is enough for a first phase. Anthony Towns prefers a varops budget. Julian Moik suggested a PQ leaf could depend only on [[bip-0440.mediawiki|BIP 440]] <ref name="OP434" />.
+* Owners: as named.
+
+===== Example 6c: Budget and Cache =====
+
+[[bip-0440.mediawiki|BIP 440]] charges 500,000 varops units per signature check, the same as 50 weight units, which caps a block at 80,000 signature checks. It charges hashing at 50 units per byte <ref name="BIP441" />. A per-scheme cost, as CHECKSIGMUX requires, is still needed because one SHRINCS stateless check costs up to 2,792 SHA-256 compressions <ref name="SHRINCS-BIP" />. The regtest prototype's internal review found that 8,000-byte elements with signature reuse could make a worst-case block take about 2.9 seconds, and that a large-element rule plus a PQ signature cache brought it to about 0.26 seconds. That review is not an independent audit <ref name="DK1" />.
+
+==== Risk 7: Block Space and Migration Capacity ====
+
+How long would migration take? It depends on how many inputs move and how much of each block they get. The time in days is
+<math display="block">T = \frac{N_{\text{inputs}} \times v_{\text{input}}}{s \times 10^6\ \text{vB} \times 144}</math>
+for ''N'' inputs of ''v'' vbytes each and a block-space share ''s''.
+
+{| class="wikitable"
+! Set to move !! vB per input !! 100% of blocks !! 25% !! 10%
+|-
+| About 190 million UTXOs, Chaincode's May 2025 count <ref name="CC25" /> || 57.5 (P2TR key path) || 76 days || 303 days || 759 days
+|-
+| Same || 68 (P2WPKH) || 90 days || 359 days || 897 days
+|-
+| 47,351,492 outputs with exposed keys or scripts, P2TR excluded <ref name="OP434" /> || 68 || 22 days || 89 days || 224 days
+|}
+
+The first row reproduces Chaincode's 76 days at full block space, and its range of 305 to 568 days at 25% <ref name="CC25" />. Counting value instead of outputs gives a much shorter time. Presidio Bitcoin estimates that about 90% of value could move in about 4 days at 25% of block space <ref name="PRESIDIO">Presidio Bitcoin, [https://github.com/presidiobtc/bitcoin-quantum Bitcoin quantum readiness report], v1, Apr 2026. Not reviewed beyond its summary.</ref>. Both can be true, because a few outputs hold most of the value. This document trusts the output-count figure for planning wallet operations, because every output must be moved by someone, and the value figure for judging systemic risk.
+
+These figures cover moving into the new outputs only. Spending out of them later costs more, as the size table shows. A chain where every spend used a stateless SHRINCS signature would carry about one transaction per second under this model.
+
+==== Risk 8: Wallet Ecosystem Exposure ====
+
+===== Example 8a: Wallet-Side Measures =====
+
+All of these work today. None needs a soft fork.
+
+* Address reuse: never receive twice to the same script. A reused hash-committed address is as exposed as P2PK after its first spend <ref name="BIP360" />.
+* xpubs and descriptors: treat them as secrets. An attacker with an xpub and chain code derives every non-hardened child, but hardened children stay safe <ref name="CC25" />. Share xpubs only with cosigners who need them.
+* Derivation: prefer hardened steps above every key that will be revealed, because seed-based rescue proofs depend on them <ref name="ROAS" />.
+* P2TR key path: do not hold long-term funds in key-path-only P2TR outputs. The tweaked key is on chain. If a wallet uses P2TR, committing to a script tree keeps a later script-path rescue possible <ref name="RUF25" />.
+* Multisig and MuSig2: a MuSig2 key-path output exposes one aggregate key, and breaking it spends the output with no cosigner. A script-path multisig in P2WSH hides all keys until the spend. CHECKSIGMUX lets cosigners in one script use different schemes <ref name="MUX" />.
+* Lightning: every public channel announcement carries both funding keys, as `bitcoin_key_1` and `bitcoin_key_2` in BOLT 7 <ref name="BOLT7">Lightning BOLT 7, [https://github.com/lightning/bolts/blob/master/07-routing-gossip.md P2P Node and Channel Discovery], channel_announcement message.</ref>. Funds in public channels are therefore long-exposed while the channel is open, whatever the output type. Unannounced channels expose the keys only to the peer until close.
+* PSBT and hardware signers: a 5,777-byte signature plus a 48-byte key no longer fits a single QR frame in common air-gapped workflows. No PSBT field for PQ signatures was found among the BIPs or the bitcoindev titles reviewed <ref name="README" /><ref name="PI1">[https://mailing-list.bitcoindevs.xyz/bitcoindev/ bitcoindev public inbox index], viewed 8 Dec 2026</ref>. The 7 December design says SHRINCS follows FIPS 205 algorithms so that PQ hardware security modules could sign <ref name="DESIGN" />. The participant rijndael asked whether HSMs actually support SHRINCS's non-standard parameter set. That is unknown.
+
+==== Risk 9: Privacy and Fingerprinting ====
+
+===== Example 9a: One Address Type per Signature Family =====
+
+* Changes: address design. Each PQ signature family gets its own witness version and therefore its own address prefix. The Address Prefixes section proposes the registry.
+* Consensus: one soft fork per address type. This document allocates nothing.
+* Cost: a single-algorithm output needs no script tree. Under the size model of this section, dropping the control block and leaf script saves about 10 vB per input. The larger cost is privacy and witness-version budget, below.
+* Leaves unsolved: the algorithm is visible in the address before any spend, which splits the anonymity set and helps fingerprinting. Four of the fourteen remaining witness versions are used. There is no fallback path inside one output, so diversification must happen across outputs.
+* Owners: this document's author, as a proposal for discussion.
+
+===== Example 9b: One Output Type, Algorithm in the Leaf =====
+
+* Changes: address design. All PQ outputs share one witness version, and the algorithm is chosen per leaf.
+* Consensus: whatever the output-type BIP defines. The 7 December design takes this approach <ref name="DESIGN" />.
+* Cost: about 10 vB per input more than Example 9a for the control block and leaf script.
+* Leaves unsolved: the spend still reveals the leaf used, and P2MR reveals a lower bound on the number of leaves <ref name="BIP360" />. Retiring one algorithm needs a leaf-level rule instead of an address-level one.
+* Owners: the output-type authors and the 7 December design authors.
+
+This document recommends Example 9a and keeps 9b as the main alternative. The two are not exclusive. Per-algorithm types could sit beside a shared Merkle-root type such as P2MR.
+
+==== Legacy Coins: An Unsettled Dispute ====
+
+Whether consensus should ever restrict spending conditions that are valid today is not settled. This document does not choose. The strongest forms of each position, as their proponents state them, follow.
+
+* For restriction with rescue: unmigrated coins will be stolen and sold, which harms every holder. Restricting ECC spends while offering rescue paths protects owners who still hold a secret. [[bip-0361.mediawiki|BIP 361]] (Jameson Lopp and co-authors) and, for the new output type only, the tripwire design hold this view in different forms <ref name="BIP361" /><ref name="DESIGN" />. In the physical-bitcoin thread, zachdunbar argued that disabling ECC with recovery schemes protects coins, including collectible physical bitcoins <ref name="EDM" />.
+* Against restriction: revoking a valid spending condition is a protocol breach even if it saves more coins than it burns. Whitelisting recovery formats turns consensus into a committee choosing which UTXOs survive. Voluntary PQ outputs leave existing contracts intact. Tad Smith made this argument in reply to zachdunbar in the same thread <ref name="EDM" />. The participant tidwell holds a related view against any subjective disabling step <ref name="D1" />.
+* Rate limiting as a middle path: Hourglass V2 neither freezes nor allows a fast sell-off <ref name="HG2" />. Its critics say any in-protocol limit on spending is the wrong precedent <ref name="HG2" />.
+
+The ten authors of the 7 December design take no group position on freezing or burning vulnerable coins. They say that disabling P-521 inside the new output type is unrelated to ECC disabling for existing output types <ref name="DESIGN" />.
+
+==== Comparison of Options ====
+
+{| class="wikitable"
+! Option !! Soft fork? !! Size and weight impact !! Assumptions !! State risk !! Privacy impact !! Maturity !! Main objection
+|-
+| 1a Move to unspent hash-committed output || No || About 68 vB per input moved || ECDLP holds until next spend, SHA-256, RIPEMD-160 || None || None if no reuse || Deployed today || Protects only against long exposure
+|-
+| 1b Merkle-root output with SHRINCS leaf || Yes || Schnorr leaf 130 vB per spend, SHRINCS 255 to 1,562 vB || SHA-256 for the PQ leaf || Stateful path only || Leaf revealed at spend || BIP 360 merged as Draft, design posted 7 Dec 2026, no PQ leaf BIP yet || Size and fees, new signing code
+|-
+| 1c Hourglass V2 || Yes || None per spend || Unchanged || None || None || Draft without number || Arbitrary limit, "plunge protection"
+|-
+| 1d Rescue by seed proof or preimage || Yes || Proofs about 1.7 MB in the one prototype || zk-STARK soundness, hardened BIP 32 || None || Proof may reveal derivation path || Proof of concept || Partial coverage, confiscation dispute
+|-
+| 2a PQB, QSB, PQSB || No || 1,508 vB example for PQB, single-use locks || SHA-256, plus ECDSA for PQB || One-time secrets || Distinctive scripts || Research code, unaudited || Miner trust for relay, 80-bit default in SegWit PQSB
+|-
+| 3a Disableable leaf per new assumption || Yes || 32 bytes per extra tree level || Per scheme || Per scheme || More leaf types to fingerprint || Discussion || More leaves and soft forks
+|-
+| 3b AND hybrid, sequential combiner || Yes || Sum of both signatures || Either scheme for unforgeability || Inherits PQ scheme || None extra || Discussion, adopted in the 7 Dec design || Shared-bug risk, P-521 encoding unspecified
+|-
+| 4a Stateless fallback rules || No || Up to about 1,300 vB extra per input || SHA-256 || Reduces it || None || Specified in SHRINCS draft || Users may default to the large path
+|-
+| 5a Tripwire || Yes || None || NUMS point is honest || None || None || Prototype of proof relay || Not a security mechanism, oracle concern
+|-
+| 6a CHECKSIGMUX, 6 KB elements || Yes || None per spend || Caching bounds DoS || None || Scheme flag visible at spend || Draft without number || Leaf 0xc2 collides with BIP 441
+|-
+| 6b Opcode restrictions || Yes || None || Unchanged || None || None || Discussion || Limits future script use of signatures
+|-
+| 6c Varops budget, signature cache || Yes for budget, no for cache || None || Cost model correct || None || None || BIP 440 Draft, prototype cache || Per-scheme costs still undefined
+|-
+| 8a Wallet hygiene || No || None || Unchanged || None || Better || Deployable today || Needs vendor work and user effort
+|-
+| 9a One address type per family || Yes, one per type || About 10 vB per input smaller than 9b || One family per output || Per family || Algorithm visible before spend || Proposed here || Fingerprinting, uses four witness versions
+|-
+| 9b Shared output type, algorithm in leaf || Depends on output BIP || About 10 vB per input larger than 9a || Several per output || Per leaf || Leaf revealed at spend || Matches 7 Dec design || Leaf-level disabling rules needed
+|}
+
+==== Recommended Path for Wallets ====
+
+This recommendation assumes four things. No public break of secp256k1 exists as of 8 December 2026. SHA-256 keeps its preimage and collision resistance at today's margins. A soft fork in the shape of the 7 December design is possible but not certain. And deployment will take longer than the January 2027 drafting goal, given that SegWit and Taproot each took about two years from BIP assignment to activation <ref name="ACT">[[bip-0141.mediawiki|BIP 141]] was assigned on 21 Dec 2015 and SegWit activated in August 2017. [[bip-0341.mediawiki|BIP 341]] was assigned on 19 Jan 2020 and activated at block 709,632, which was mined in November 2021, as BIP 341 records. The two activation months are general knowledge and not taken from the BIP texts.</ref>. If any assumption fails, the recommendation must be revisited.
+
+Under today's rules wallets SHOULD do the following:
+
+# Apply every measure in Example 8a.
+# Sweep coins from P2PK, bare multisig, key-path-only P2TR and reused addresses into fresh P2WPKH or P2WSH outputs, highest value first, as in Example 1a.
+# Treat PQB, QSB and PQSB as experiments. Wallets SHOULD NOT present them as protection without stating their security level, relay path and audit status.
+
+If a soft fork in the shape of the 7 December design activates, wallets SHOULD do the following:
+
+# Put new funds in the new output type with at least one SHRINCS leaf in every output, as the design requires.
+# If per-algorithm address types as proposed in Example 9a are deployed instead or as well, spread holdings of material value across at least two types from different families, and keep a share in the hash-based type.
+# Add a P-521 or hybrid leaf only as a convenience path, never as the only path.
+# Enforce the state rules of Example 4a.
+
+Reviewers of consensus proposals may find a narrow first phase easier to support. It would be a Merkle-root output with a hash-based leaf, opcode restrictions on oversized elements (Example 6b) rather than a general limit increase, and a tripwire on any ECC leaf. A narrow phase keeps the leaf-version collision of Example 6a and the open questions on per-scheme costs out of the first soft fork. This document makes no recommendation on legacy coins, because the evidence does not settle that dispute.
+
+=== Script Leaf Types for ECC and PQC ===
+
+This section summarizes a design under discussion on Delving Bitcoin since 6 December 2026. It is not a proposal of this document, and positions in the thread are individual opinions <ref name="D1" />.
+
+==== The Problem ====
+
+Suppose an output type offers a PQ opcode next to ECC <code>OP_CHECKSIG</code> and ECC is disabled later. A hand-built hybrid such as ECC_pubkey OP_CHECKSIGVERIFY SHRINCS_pubkey OP_CHECKSHRINCS would then fail and could burn funds. Letting consensus rules infer intent still mishandles cases such as 2-of-3 policies with mixed signers <ref name="D1" />.
+
+==== Separate Leaf Versions ====
+
+{| class="wikitable"
+! Leaf type !! Contents !! Disabling
+|-
+| ECC-world || Only ECC signature opcodes || Subject to the tripwire and future disabling
+|-
+| PQC-world || Per key (prefix byte or length), either pure SHRINCS or a SHRINCS and ECC hybrid || Not affected by ECC disabling
+|-
+| Unconditional (emergency) || A very-high-confidence signature, for example hash-based || Never disabled, and every output is expected to carry one
+|-
+| Scheme-specific and disableable || One leaf type per scheme that adds new computational assumptions, for example lattice, each with its own tripwire || Disableable if that scheme's assumptions break
+|}
+
+==== Hybrid Options and Construction ====
+
+The thread considers three options: no hybrid, a mandatory hybrid, or an optional hybrid per key. It argues for optional hybrids. Mandatory hybrids would be justified for a lattice leaf but matter less for hash-based schemes whose security reduces to the hash function. Risk in new signing code is a second reason to hybridize <ref name="D1" />.
+
+Concatenation is the simplest construction. The sequential combiner from the math section is black-box and gives one-directional non-malleability. A scheme called Birds-of-prey 2 saves 32 bytes but is not black-box <ref name="D1" />.
+
+==== Triggers and Objections ====
+
+The thread names three ways to trigger ECC disabling: a tripwire based on an on-chain ECDLP proof, miner lockdown by hashrate signalling, or a new consensus rule enacted by the wider ecosystem. Its author argues that the expectation of disabling is the crucial part of any PQ upgrade, and that the tripwire is meant to set that expectation and not to act as a security mechanism <ref name="D1" />.
+
+The participant tidwell says a subjective disabling decision would turn Bitcoin Core developers into an oracle. Jonas Nick replies that the tripwire exists so disabling is not confiscation for users who shared ECC public keys. conduition proposes preparing a larger curve such as P-521 and rejects RSA as too slow and incompatible with xpubs <ref name="D1" />.
+
+Other replies suggest three leaf worlds (ECC-only, mandatory ECC and ML-DSA hybrid, PQ-only) so that no user relies on one PQ assumption, aliased ECC opcodes so that exposure to a tripwire is opt-in, and composite signatures across several independent PQ families for adversarial diversity. Another participant criticizes P2TRv2 for needing two soft forks <ref name="D1" />.
+
+A separate bitcoindev thread on physical bitcoins and minikeys shows the same split. One participant, zachdunbar, argues that disabling ECC together with recovery schemes protects coins, including collectible physical bitcoins that trade at a premium, and that the ecosystem should show it made its best effort to preserve property rights. A reply argues that calling a disable "protection" does not change its consensus effect, that whitelisting recovery formats such as [[bip-0032.mediawiki|BIP 32]], minikeys and legacy Electrum while invalidating raw random keys turns consensus into a committee choosing which valid UTXOs survive, and that collectible premiums are outside the scope of consensus rules. It adds that revoking valid spending conditions is a protocol breach even if it saves more coins than it burns, and that voluntary PQ outputs leave existing spending contracts intact <ref name="EDM">bitcoindev thread [https://groups.google.com/g/bitcoindev/c/EDM-16MGLRQ Post-quantum spend paths for physical bitcoins (Casascius minikeys)], message of 7 Dec 2026 by zachdunbar and a reply by Tad Smith, as shown in the group's thread listing on 8 Dec 2026.</ref>.
+
+==== Relation to This Document ====
+
+The 7 December design adopts the two-leaf structure from this thread, with SHRINCS in the PQC leaf and P-521 in the ECC leaf <ref name="DESIGN" />. The wallet profile below works with that design. It also works with plain P2MR. It takes no side on whether consensus should ever disable or restrict existing spending conditions.
+
+Participants named above: the participant tidwell objected to the ECC-world tripwire, Jonas Nick replied that watch-only wallets and cosigners hold ECC keys, so the tripwire sets an expectation that disabling is not confiscation, and conduition suggested preparing a larger curve such as P-521 <ref name="D1" />.
+
+=== Address Prefixes ===
+
+A native segwit address is a human-readable part, the separator 1, one character for the witness version, the encoded witness program and a six-character checksum. The human-readable part is bc on mainnet and tb on testnet <ref name="BIP173" />. Bitcoin Core's regtest uses bcrt <ref name="DK1" />. Versions 1 to 16 use Bech32m <ref name="BIP350" />. The character after the separator is therefore the only part of a prefix that can tell one output type from another.
+
+==== Proposed Registry ====
+
+This document proposes one witness version per PQ signature family. The registry is a proposal for discussion and reserves nothing.
+
+{| class="wikitable"
+! Output !! Witness version !! Mainnet prefix !! Testnet prefix !! Regtest prefix !! Status
+|-
+| P2WPKH and P2WSH || 0 || <code>bc1q</code> || <code>tb1q</code> || <code>bcrt1q</code> || Existing: [[bip-0173.mediawiki|BIP 173]]
+|-
+| P2TR (Taproot) || 1 || <code>bc1p</code> || <code>tb1p</code> || <code>bcrt1p</code> || Existing: [[bip-0341.mediawiki|BIP 341]]
+|-
+| P2MR || 2 || <code>bc1z</code> || <code>tb1z</code> || <code>bcrt1z</code> || Proposed elsewhere: [[bip-0360.mediawiki|BIP 360]], Draft
+|-
+| SHRINCS (hash-based) || 3 || <code>bc1r</code> || <code>tb1r</code> || <code>bcrt1r</code> || Proposed here. SHRINCS is a draft specification <ref name="SHRINCS-BIP" />
+|-
+| SLH-DSA (hash-based) || 4 || <code>bc1y</code> || <code>tb1y</code> || <code>bcrt1y</code> || Proposed here. FIPS 205 <ref name="FIPS205" />
+|-
+| ML-DSA (lattice) || 5 || <code>bc19</code> || <code>tb19</code> || <code>bcrt19</code> || Proposed here. FIPS 204 <ref name="FIPS204" />
+|-
+| FN-DSA (Falcon, lattice) || 6 || <code>bc1x</code> || <code>tb1x</code> || <code>bcrt1x</code> || Proposed here. FIPS 206 not yet published
+|-
+| Unassigned || 7 to 16 || <code>bc18</code>, <code>bc1g</code>, <code>bc1f</code>, <code>bc12</code>, <code>bc1t</code>, <code>bc1v</code>, <code>bc1d</code>, <code>bc1w</code>, <code>bc10</code>, <code>bc1s</code> || same characters after <code>tb1</code> || same characters after <code>bcrt1</code> || Not allocated
+|}
+
+The prefix characters follow the Bech32 character set of [[bip-0173.mediawiki|BIP 173]], in which the values 0 to 16 map to q, p, z, r, y, 9, x, 8, g, f, 2, t, v, d, w, 0 and s. They do not depend on the program contents. ML-KEM is a key-encapsulation mechanism and gets no prefix. The remaining NIST round-3 candidates get none until NIST selects a standard. Hybrid spending conditions get no prefix of their own. A hybrid type would need its own entry if one is ever proposed.
+
+==== Why One Type per Family ====
+
+* Retirement: if a family breaks, wallets, exchanges and block explorers can refuse to pay its prefix by looking at the address alone. Disabling one family does not touch outputs of any other.
+* Separation of assumptions: a lattice family can exist without putting a new assumption into every output. The 7 December design left ML-DSA out because of the recent lattice results <ref name="DESIGN" />. A separate type is one way to offer it to those who want it without that risk for others.
+* Visibility for the payer: a sender can see which assumption a payment depends on before sending, and wallets can warn about deprecated types.
+* Size: an output that commits to one key of one family needs no script tree. Example 9a puts the saving at about 10 vB per input.
+* Simplicity: each type's rules can be specified, reviewed and activated on its own.
+
+This reasoning is the author's own. The arguments against are set out below so that reviewers can weigh both.
+
+==== Costs ====
+
+* Fingerprinting: the algorithm is visible in the address before any spend. A wallet using a rare type stands out, and the anonymity set splits by family.
+* Witness versions: versions 3 to 16 are the only ones left. This registry takes four of them, and eight NIST candidates are still in play. One version per family scales to a few families, not to every scheme.
+* Lost addresses: when a family is retired, every address of that type is dead. Users must move coins, which they would have to do anyway after a break.
+* No fallback inside an output: an output of one type has no second spending path. Diversification must happen across outputs, as the Algorithm-Diverse Address Sets section requires.
+* Activation work: each type is a separate soft fork.
+* Direction of current work: the 7 December design and the separate-leaf-types thread keep every algorithm in a leaf of one output type <ref name="DESIGN" /><ref name="D1" />.
+
+==== Encoding Rules ====
+
+* Encoding: Bech32m with a lowercase human-readable part, as in [[bip-0350.mediawiki|BIP 350]] <ref name="BIP350" />.
+* Program: 32 bytes, so every address has 62 characters on mainnet and testnet and 64 on regtest. The program commits to the key or to a script-tree root, because PQ keys are too large for an address. Its construction belongs to the output-type BIP and is not defined here.
+* Decoding: verify the checksum variant, a version from 0 to 16 and a program of 2 to 40 bytes as [[bip-0350.mediawiki|BIP 350]] requires. Wallets SHOULD also check that the prefix matches the family the user expects to pay.
+* Display: the prefix names the family and makes no claim about security level.
+
+==== Activation and Safety ====
+
+[[bip-0350.mediawiki|BIP 350]] says no wallet should create addresses for undefined witness versions, since a payment to one would be burned or left spendable by anyone <ref name="BIP350" />. Wallets MUST NOT create, display or fund an address with these prefixes on mainnet before the corresponding soft fork has activated.
+
+Allocating witness versions is a consensus decision outside this document. The registry would have to be coordinated with [[bip-0360.mediawiki|BIP 360]], which uses version 2, and with the output type of the 7 December design, which names no version yet <ref name="BIP360" /><ref name="DESIGN" />.
+
+=== Algorithm-Diverse Address Sets ===
+
+* No address reuse: use each address once.
+* One policy per address: record the leaf types and algorithm identifiers each address depends on.
+* AND for hybrids, never OR: an AND policy stays unforgeable while one component holds. An OR policy is only as strong as its weakest branch. Prefer the sequential combiner over bare concatenation where a scheme BIP defines it <ref name="D1" />. NIST notes that hybrids add complexity and are typically temporary <ref name="NIST1">NIST, [https://csrc.nist.gov/pubs/ir/8547/final IR 8547, Transition to Post-Quantum Cryptography Standards], Oct 2026, [https://doi.org/10.6028/NIST.IR.8547 doi:10.6028/NIST.IR.8547]</ref>.
+* Hash-based anchor: with per-family address types, a wallet holding material value SHOULD keep a share of it in a hash-based type (SHRINCS or SLH-DSA). In a shared output type, every output SHOULD carry at least one leaf that needs only a hash-based signature, as the 7 December design requires <ref name="DESIGN" />.
+* Other leaves: ECC and hybrid leaves MAY be added for smaller signatures and xpub workflows. A leaf that adds a new computational assumption, such as a lattice scheme, SHOULD be added only if a scheme BIP gives it its own disableable leaf version <ref name="D1" />.
+* Diversification across assumption sets: holders of material value SHOULD NOT rely on a single assumption. With per-family address types, they SHOULD spread holdings across at least two types from different families, for example SHRINCS and ML-DSA. In a shared output type, one output already spans two assumption sets when it carries a hash-based leaf and an ECC or lattice leaf.
+* Rotation: on an L1 or L2 event for a family or leaf type X, mark every address of type X, and every address that depends only on X, deprecated, sweep starting with outputs whose keys are already exposed, and never fund a deprecated address again. Risk 7 gives migration times. Appendix A walks through an example.
+* Key-exposure hygiene: follow Example 8a.
+* State: follow Example 4a.
+* Descriptors: descriptors are specified in BIPs 380 to 393 <ref name="README" />. A <code>mr()</code> descriptor for P2MR has been discussed on the list <ref name="PI1" />. This document RECOMMENDS that leaf types and algorithm identifiers travel in a future descriptor extension, proposed separately with the descriptor authors.
+
+=== Deployment Tiers ===
+
+==== Tier 0: No Soft Fork ====
+
+Wallet hygiene (Example 8a) and moving coins to unspent hash-committed outputs (Example 1a) are the only Tier 0 measures this document recommends without reservation. Hash-based locks such as PQB, QSB and PQSB also work under today's consensus rules. Their caveats are in Example 2a <ref name="PQB" /><ref name="PQB-GH" /><ref name="QSB" /><ref name="PQSB" />.
+
+==== Tier 1: New Output Type and PQ Leaf ====
+
+This tier is a Merkle-root output with a hash-based PQ leaf, as in [[bip-0360.mediawiki|BIP 360]] and the 7 December design <ref name="BIP360" /><ref name="DESIGN" />. The regtest prototype shows one way to deploy it, with two BIP 9 deployments that are off by default on every network <ref name="DK1" />.
+
+==== Tier 2: Legacy Restrictions ====
+
+[[bip-0361.mediawiki|BIP 361]] Phase A bars sends to quantum-vulnerable output types 160,000 blocks, about three years, after activation. Phase B, two years after Phase A, requires a quantum-safe rescue protocol for ECDSA and Schnorr spends <ref name="BIP361" />. Hourglass V2 rate-limits P2PK spends <ref name="HG2" />. Whether consensus should do any of this is disputed, as the Legacy Coins subsection explains.
+
+=== Minimal Key Exposure ===
+
+The blockchain is immutable, so on-chain data cannot be erased. In this document "zero data retention" therefore means minimal key exposure.
+
+On chain, reveal public keys and scripts only when spending. Off chain, wallets and custodians SHOULD NOT keep xpubs, descriptors or public keys longer than needed, SHOULD destroy one-time signing keys after use, and SHOULD NOT hand public key material to third parties.
+
+Bitcoin outputs with exposed public keys have effectively unlimited exposure windows, and the census above shows how many coins sit in them <ref name="OP434" />.
+
+=== Wallet, Protocol and Privacy Considerations ===
+
+==== Multisig, Lightning and Hardware Signers ====
+
+See Example 8a. Funding keys are broadcast for every public Lightning channel through BOLT 7, whatever the output type <ref name="BOLT7" />. CHECKSIGMUX would let cosigners in one script use different schemes <ref name="MUX" />. How cosigners agree on schemes, and how a channel migrates to PQ outputs, are outside this document.
+
+==== Privacy ====
+
+Several algorithm-specific address or leaf types can make a wallet stand out from the crowd, and spending from a rare type reveals it. Per-family address types, which this document proposes, make the family visible before any spend. P2MR also reveals a lower bound on the number of leaves when one is spent <ref name="BIP360" />. Wallets SHOULD receive into one common type for routine payments, use other types for diversified holdings, prefer the most common type for routine spends where security allows, and SHOULD avoid mixing algorithm-specific inputs in one transaction unless necessary. The wallet guidance in this paragraph is the author's own reasoning.
+
+==== Custodians and Exchanges ====
+
+Custodians with large UTXO sets face the same migration queue and SHOULD publish the sources they monitor and their migration plans.
+
+== Rationale ==
+
+* Crypto-agility: national security agencies in Germany, the United States and the EU recommend cryptographic agility and hybrid modes <ref name="B1">BSI, [https://www.bsi.bund.de/EN/Themen/Unternehmen-und-Organisationen/Informationen-und-Empfehlungen/Quantentechnologien-und-Post-Quanten-Kryptografie/quantentechnologien-und-post-quanten-kryptografie_node.html Quantum Technologies and Quantum-Safe Cryptography]</ref><ref name="N1" /><ref name="ENISA-AI">ENISA, [https://www.enisa.europa.eu/news/impact-of-ai-on-post-quantum-cryptography Impact of AI on Post Quantum Cryptography], 7 Dec 2026</ref>. Bitcoin cannot change the scheme under an existing output, so agility has to come from wallets holding more than one kind of output.
+* Hash-based default: HAWK lost its margin within days of an AI-assisted attack <ref name="ANTH" />. NIST says recent lattice results do not threaten ML-DSA in practice, but they are new <ref name="NIST-ST" />. A leaf whose security reduces to SHA-256 adds no assumption that Bitcoin does not already make for mining and commitments. The 7 December design reasons the same way <ref name="DESIGN" />.
+* Worked examples with costs: reviewers on the list judge proposals by their weight, verification time and failure modes. A risk without a costed mitigation does not help them.
+* One address type per family: chosen so that a broken family can be retired at the address level and a new assumption does not enter every output. The costs are fingerprinting, witness-version use and one soft fork per type. The Address Prefixes section weighs both sides.
+* Alternative considered: one output type with the algorithm in the leaf, as in the 7 December design <ref name="DESIGN" />. It hides the family until spend time but needs leaf-level disabling rules.
+* Rejected: a single "best" PQ algorithm forever. The field is moving too fast, and adding schemes later is expected <ref name="DESIGN" />.
+* Rejected: waiting for a soft fork before any wallet action. Exposure hygiene costs little and works today.
+* Rejected: quantum key distribution for addresses. It gives two parties a shared key and not a publicly verifiable signature.
+
+== Backward Compatibility ==
+
+The document changes no consensus rule and is fully backward compatible. Tier 0 constructions are valid under today's consensus rules. PQB and Legacy PQSB spends are non-standard for relay and need direct miner submission, while SegWit PQSB fits standard P2WSH relay limits <ref name="PQB" /><ref name="PQSB" />. Wallets must not create addresses for a witness version before a soft fork defining it has activated <ref name="BIP350" />.
+
+== Security Considerations ==
+
+* One-time keys must never sign twice. See Example 4a.
+* AND hybrids do not protect against bugs that both halves share.
+* Large signatures create denial-of-service risks. See Risk 6.
+* Tier 0 constructions are unaudited. SegWit PQSB defaults to 80 bits of classical forgery security <ref name="PQSB" />.
+* Direct-to-miner submission concentrates trust and censorship power in the pools that accept such transactions.
+* Paying to an undefined witness version burns funds or leaves them anyone-can-spend <ref name="BIP350" />.
+* Per-family address types reveal the family before any spend and make recipients easier to fingerprint.
+* This document does not claim that any quantum or classical break of secp256k1 has occurred. The 7 December design refers to a "claimed" breakthrough. No public evidence was found <ref name="DESIGN" />.
+
+== Limitations ==
+
+The document does not protect coins that are already exposed and whose owners do nothing. It adds no PQ signature and no output type. It depends on drafts that are not final, including the SHRINCS specification and the output-type BIP that the 7 December design will produce. Every size and throughput figure must be recomputed once those drafts fix their encodings. Advisory issuers have no authority over Bitcoin.
+
+== Related Work ==
+
+{| class="wikitable"
+! Item !! What it is !! Status
+|-
+| Design for a Bitcoin cryptography upgrade || P2MR-like output, SHRINCS and SHRINCS+P-521 PQC leaves, P-521 ECC leaves with tripwire || Posted 7 Dec 2026, BIP drafts to follow <ref name="DESIGN" />
+|-
+| Joint statement of 3 Dec 2026 || Nine developers make PQ signatures their top priority || Posted to Delving Bitcoin and bitcoindev <ref name="ML1" /><ref name="OP434" />
+|-
+| [[bip-0360.mediawiki|BIP 360]] (P2MR) || Taproot without key path, witness version 2, <code>bc1z</code> || Draft, merged 11 Feb 2026 <ref name="BIP360" />
+|-
+| [[bip-0361.mediawiki|BIP 361]] || Phased legacy-signature sunset with rescue protocols || Draft, Informational, merged 14 Apr 2026 <ref name="BIP361" />
+|-
+| SHRINCS || Hash-based signature, stateful 548 to 4,619 bytes, stateless 5,777 bytes, 48-byte keys || Draft specification, first security analysis with three unproven assumptions <ref name="SHRINCS-BIP" /><ref name="OP434" />
+|-
+| CHECKSIGMUX || Leaf version 0xc2 with scheme-flag keys and 6,000-byte elements || Draft without number, collides with BIP 441's leaf version <ref name="MUX" />
+|-
+| [[bip-0440.mediawiki|BIP 440]] and [[bip-0441.mediawiki|BIP 441]] || Varops budget and restored opcodes in leaf 0xc2 || Drafts <ref name="BIP441" />
+|-
+| PQC output type discussion || P2MR, P2TRv2, P2TRH, P2QR and their costs || Discussion since 27 Jul 2026 <ref name="PQCOUT">P. Wuille, [https://delvingbitcoin.org/t/pqc-output-type-discussion/2749 PQC output type discussion], Delving Bitcoin, 27 Jul 2026.</ref>
+|-
+| Tripwire and Miner Lockdown || Consensus triggers for EC disabling || Discussion since 25 Jun 2026 <ref name="TEETH" />
+|-
+| Separate ECC and PQC leaf types || Design by Pieter Wuille || Discussion <ref name="D1" />
+|-
+| Hourglass V2 || One P2PK spend and at most 1 BTC net per block || Draft without number <ref name="HG2" />
+|-
+| BIP 362 proposal || Four-level output key exposure classification || Open pull request <ref name="PR2294">[https://github.com/bitcoin/bips/pull/2294 bitcoin/bips pull request #2294], Output Public Key Exposure Classification. The repository carries refs/pull/2294/head, so it is a pull request. Optech #434 links it as an issue URL.</ref>
+|-
+| zk-STARK seed proof || Rescue proof of BIP 32 seed knowledge for BIP 86 outputs || Proof of concept <ref name="ROAS" />
+|-
+| Taproot as a commitment scheme || Proof that script-path spends stay secure against quantum attackers || Paper <ref name="RUF25" />
+|-
+| Knowledge-asymmetry recovery || Layered rescue for hashed addresses || Discussion <ref name="KA" />
+|-
+| Post-quantum recovery framework, quantum landmines, NAEST || Tadge Dryja, Cory Fields, nazirk || Discussion <ref name="DRYJA" /><ref name="OP434" />
+|-
+| QSB, PQB, PQSB || Hash-based locks under today's rules || Research code <ref name="QSB" /><ref name="PQB" /><ref name="PQSB" />
+|-
+| Regtest prototype || P2MR plus ML-DSA-44, SLH-DSA-SHA2-128s and Falcon-512 opcodes on Bitcoin Core v32.1 || Unaudited, regtest only <ref name="DK1" />
+|-
+| Other bitcoindev threads || PWLR, a 2854-byte stateless hash-based signature, a bigger curve for hybrids, Casascius minikeys || Titles reviewed only <ref name="MB10C">[https://mirror.b10c.me/lists/bitcoindev/topics_new.html bitcoindev mirror index], with threads on [https://groups.google.com/g/bitcoindev/c/a3IbLUTnxHU PWLR], a [https://groups.google.com/g/bitcoindev/c/IE697Bd0zks 2854-byte stateless hash-based signature], [https://groups.google.com/g/bitcoindev/c/jDDOx4V9ABo a bigger curve for hybrids] and [https://mirror.b10c.me/lists/bitcoindev/B36DCBE7-BF53-485D-B53F-2B42E9FF1B1A@gmail.com/ Casascius minikeys]</ref>
+|}
+
+== Appendix A: Advisory Record and Rotation Example ==
+
+The record below is hypothetical and no such event has occurred
+
+<source>
+{
+  "id": "example-0001",
+  "issued": "2027-01-01T00:00:00Z",
+  "level": "L1",
+  "affected_primitives": ["example-scheme-x"],
+  "affected_output_types": ["example-leaf-x"],
+  "evidence": ["https://example.org/paper-describing-weakening"],
+  "issuer": "Example Wallet Security Team",
+  "supersedes": [],
+  "recommended_action": "Stop receiving to example-leaf-x addresses and move funds to an address using a different assumption set",
+  "reviewed_by": ["Independent Reviewer A", "Independent Reviewer B"]
+}
+</source>
+
+A wallet that receives this L1 record could respond as follows
+
+# Mark all addresses with leaf type example-leaf-x as deprecated and stop generating them
+# Select or derive an address of a different assumption set that no advisory covers
+# Sweep funds, starting with outputs whose public keys are already exposed, at fee rates the user approves
+# Verify confirmations and record the new algorithm identifier per address
+# Never fund a deprecated address again and keep the advisory for audit
+
+== Appendix B: Glossary ==
+
+* ECDLP: elliptic curve discrete logarithm problem
+* NUMS point: a curve point with no known discrete logarithm, chosen in a way that shows nobody knows one
+* SHRINCS: a hash-based signature scheme with a small stateful path and a larger stateless fallback
+* HRP: human-readable part of a Bech32 address, such as bc or tb
+* OTS and WOTS: one-time signature and Winternitz one-time signature
+* P2MR: Pay-to-Merkle-Root, the output type of [[bip-0360.mediawiki|BIP 360]]
+* PSBT: partially signed Bitcoin transaction
+* WU and vB: weight units and virtual bytes
+* xpub: extended public key
+* UTXO: unspent transaction output
+
+== Footnotes ==
+
+<references />
