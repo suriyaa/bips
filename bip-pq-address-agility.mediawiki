@@ -11,6 +11,7 @@
               2026-12-06: https://groups.google.com/g/bitcoindev/c/EDM-16MGLRQ
               2026-12-06: https://delvingbitcoin.org/t/separate-leaf-types-for-ecc-and-pqc-scripts/3288
               2026-12-07: https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338
+              2026-12-08: https://groups.google.com/g/bitcoindev/c/MivU0rKMRTc
   Requires: 173, 340, 341, 342, 350, 360
 </pre>
 
@@ -40,7 +41,7 @@ Exposure is what turns this into a Bitcoin problem. Public keys already sit on c
 
 ==== Developer Commitments ====
 
-On 3 December 2026 Pieter Wuille posted a joint statement to Delving Bitcoin, signed by Antoine Poinsot, Cory Fields, Greg Sanders, Jonas Nick, Matt Corallo, Michael Ford, Mark "Murch" Erhardt, Pieter Wuille and Tim Ruffing as individuals. They made PQ signatures their top priority and said they intend to draft, by the end of January 2027, a PQ signature scheme, its integration into Script and at least one new output type. They wrote that they know of no concrete attack and hold no non-public information <ref name="ML1">Murch et al., [https://groups.google.com/g/bitcoindev/c/5f2hUqD60ic Joint statement on post-quantum signature prioritization], bitcoindev, 3 Dec 2026, with an [https://gnusha.org/pi/bitcoindev/c95c51cb-3826-40c8-9945-f6487ccfaeaf@murch.one/ archive copy]</ref><ref name="OP434">[https://bitcoinops.org/en/newsletters/2026/12/04/ Bitcoin Optech Newsletter #434], 4 Dec 2026</ref>. One reply added an unaudited regtest prototype with measured sizes, which this document uses <ref name="DK1">DarkincStudio, [https://github.com/DarkincStudio/bitcoin-pq-softfork bitcoin-pq-softfork], regtest prototype of BIP 360 P2MR plus post-quantum signature opcodes for Bitcoin Core v32.1</ref>.
+On 3 December 2026 Mark "Murch" Erhardt posted a joint statement to bitcoindev, and Pieter Wuille posted it to Delving Bitcoin. It was signed by Antoine Poinsot, Cory Fields, Greg Sanders, Jonas Nick, Matt Corallo, Michael Ford, Mark "Murch" Erhardt, Pieter Wuille and Tim Ruffing as individuals. They made PQ signatures their top priority and said they intend to draft, by the end of January 2027, a PQ signature scheme, its integration into Script and at least one new output type. They wrote that they know of no concrete attack and hold no non-public information <ref name="ML1">Murch et al., [https://groups.google.com/g/bitcoindev/c/5f2hUqD60ic Joint statement on post-quantum signature prioritization], bitcoindev, 3 Dec 2026, with an [https://gnusha.org/pi/bitcoindev/c95c51cb-3826-40c8-9945-f6487ccfaeaf@murch.one/ archive copy]</ref><ref name="OP434">[https://bitcoinops.org/en/newsletters/2026/12/04/ Bitcoin Optech Newsletter #434], 4 Dec 2026</ref>. On 8 December, Murch wrote in the same thread that the 7 December sketch is roughly where the group stands. Antoine Poinsot proposed pausing BIP 54 and most other Bitcoin Core feature work until it is clear whether a short-notice soft fork is needed <ref name="ML1" />. One reply added an unaudited regtest prototype with measured sizes, which this document uses <ref name="DK1">DarkincStudio, [https://github.com/DarkincStudio/bitcoin-pq-softfork bitcoin-pq-softfork], regtest prototype of BIP 360 P2MR plus post-quantum signature opcodes for Bitcoin Core v32.1</ref>.
 
 Four days later the same group, joined by Andrew Poelstra, published a design <ref name="DESIGN">A. Poinsot, with A. Poelstra, C. Fields, G. Sanders, J. Nick, M. Corallo, M. Ford, M. Erhardt, P. Wuille and T. Ruffing, [https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338 Design for a Bitcoin cryptography upgrade], Delving Bitcoin, 7 Dec 2026, 22:53 UTC. The post lists co-authors by first name only. Full names here follow secondary reports and should be checked against the BIP drafts when they appear.</ref>. In summary:
 
@@ -219,7 +220,7 @@ A census at block 975,019 found 7,164,754 BTC, 35.6% of UTXO-set value, in outpu
 
 ===== Example 1b: Merkle-Root Output with a Mandatory Hash-Based Leaf =====
 
-* Changes: a new output type. A P2MR-style output has no key path, so no elliptic-curve point is on chain before the spend <ref name="BIP360" />. Under the 7 December design the wallet commits to at least one SHRINCS leaf and optionally to P-521 leaves <ref name="DESIGN" />.
+* Changes: a new output type. A P2MR-style output has no key path, so no elliptic-curve point is on chain before the spend <ref name="BIP360" />. Once such a design has activated, the wallet commits to at least one SHRINCS leaf and optionally to P-521 leaves <ref name="DESIGN" />. Before activation it commits to nothing, as Risk 10 explains.
 * Consensus: soft fork. [[bip-0360.mediawiki|BIP 360]] defines the output type as witness version 2. A PQ signature opcode or leaf version is a further soft fork, possibly deployed together.
 * Cost: a P2MR Schnorr leaf spend is 69 bytes of witness larger than a P2TR key-path spend at depth 1, and 32 bytes smaller than the equivalent P2TR script-path spend <ref name="BIP360" />. The SHRINCS rows in the table above give the PQ cost.
 * Leaves unsolved: coins that are never moved. Short-exposure attacks on any ECC leaf that is used.
@@ -242,16 +243,27 @@ to move, which matches the proposal's own figure of more than 32 years <ref name
 A rescue path lets the real owner spend a legacy output after ECC spends are restricted, by proving something a quantum attacker cannot compute. Several participants call this secret a knowledge asymmetry <ref name="KA">shinobimonkey, [https://groups.google.com/g/bitcoindev/c/gtxpSxgG7E4 Quantum Recovery Of Hashed Address Secured Coins With No Confiscatory Risk], bitcoindev, Jul 2026, also [https://delvingbitcoin.org/t/post-quantum-recovery-of-hashed-addresses-with-no-confiscatory-risk/2714 on Delving Bitcoin], with replies by conduition.</ref>. Four kinds are under discussion.
 
 * BIP 32 seed proof: a zero-knowledge proof that a Taproot output key came from a BIP 32 seed through a BIP 86 path. Olaoluwa Osuntokun built a zk-STARK proof of concept. He reports a proof of about 1.7 MB, verified in about 1.8 seconds with about 32 MB of memory, and calls it far from optimized <ref name="ROAS">O. Osuntokun, [https://groups.google.com/g/bitcoindev/c/Q06piCEJhkI Post-Quantum BIP-86 Recovery via zk-STARK Proof of BIP-32 Seed Knowledge], bitcoindev, 8 Apr 2026.</ref>. The proof works only with hardened derivation above the revealed key, and only for owners who still hold the seed.
-* Hash preimage: an unspent P2PKH or P2WPKH output hides its key behind HASH160. The same idea covers keys derived by hashing a secret, such as Casascius minikeys, whose private key is the SHA-256 of the printed string. Whether a minikey path should be whitelisted in consensus is disputed in the physical-bitcoin thread <ref name="EDM" />.
-* Taproot script path: a P2TR output whose internal key commits to a script tree can still be opened through that tree if key-path spends are disabled. Tim Ruffing proved that a quantum attacker needs at least about 2<sup>81</sup> SHA-256 evaluations to open a Taproot output to an unexpected Merkle root <ref name="RUF25">T. Ruffing, [https://eprint.iacr.org/2025/1307 The Post-Quantum Security of Bitcoin's Taproot as a Commitment Scheme], IACR ePrint 2025/1307, with [https://groups.google.com/g/bitcoindev/c/ydE5u5C0xVc a summary on bitcoindev], 23 Jul 2025.</ref>. This protects only outputs that committed to a PQ-capable leaf before the break.
+* Hash preimage: an unspent P2PKH or P2WPKH output hides its key behind HASH160. The same idea covers keys derived by hashing a secret, such as Casascius minikeys, whose private key is the SHA-256 of the printed string. Tad Smith counts 18,741 sealed physical coins holding 40,674 BTC as of 2024 and estimates a STARK proof of a SHA-256 preimage at 30 to 100 KB. zachdunbar points to smaller designs, conduition's DropKick and Tadge Dryja's Lifeboat, and names further hash-derived secrets: the old Electrum seed format and Armory's deterministic wallets. Ian Treibick re-counted at block 979,291 and found 16,939 never-spent coins holding 33,865 BTC. He notes that four of them, holding 28 BTC, have keys revealed on other chains, so "never spent on Bitcoin" does not mean "key never revealed" <ref name="EDM" />.
+* Taproot script path: a P2TR output whose internal key commits to a script tree can still be opened through that tree if key-path spends are disabled. Tim Ruffing proved that a quantum attacker needs at least about 2<sup>81</sup> SHA-256 evaluations to open a Taproot output to an unexpected Merkle root <ref name="RUF25">T. Ruffing, [https://eprint.iacr.org/2025/1307 The Post-Quantum Security of Bitcoin's Taproot as a Commitment Scheme], IACR ePrint 2025/1307, with [https://groups.google.com/g/bitcoindev/c/ydE5u5C0xVc a summary on bitcoindev], 23 Jul 2025.</ref>. The rescue would need a leaf built only from opcodes that are already deployed. A leaf that names a PQ opcode or leaf version which does not exist yet is not a rescue path. Risk 10 explains why.
 * Commit-delay-reveal: the owner first commits to a hash of the vulnerable key and a new PQ key, waits, then reveals. Chaincode's report says it likely needs two soft forks, that the commit must be paid from quantum-safe funds, and that it cannot help keys already revealed <ref name="CC25" />. Tadge Dryja proposed a recovery framework built on eras, with proofs of essential secrets until two years after Q-day <ref name="DRYJA">T. Dryja, [https://delvingbitcoin.org/t/post-quantum-recovery-framework/3099 Post-quantum recovery framework], Delving Bitcoin, Nov 2026, summarized in [https://bitcoinops.org/en/newsletters/2026/12/04/ Bitcoin Optech Newsletter #434].</ref>.
 
-For all four:
+* Quarantined vaults: Pascal J proposed sweeping legacy coins into a vault with a relative timelock of 6 to 12 months under a "first spend wins" rule, with a ZK proof of seed knowledge to waive the timelock <ref name="PJ">Pascal J, [https://groups.google.com/g/bitcoindev/c/YP2kin0MRAk Multi-Stage Post-Quantum Migration: Agility, Quarantined Vaults, and Atomic Batching], bitcoindev, 8 Dec 2026, with a reply by Alex.</ref>.
+* Privacy-preserving proof of prior control: Zhang Cheng asked for a way to prove historical control of a dormant output without revealing its key, called Provable Address-Control Timestamps. The post is exploratory and gives no construction <ref name="PACT">Zhang Cheng, [https://groups.google.com/g/bitcoindev/c/zX6Xc_xyw6U Privacy-Preserving Proof of Prior Ownership and Equal Treatment in Bitcoin's Post-Quantum Transition], bitcoindev, Dec 2026.</ref>.
+
+For all of these:
 
 * Consensus: soft fork, normally bundled with a restriction on ECC spends such as Phase B of [[bip-0361.mediawiki|BIP 361]] <ref name="BIP361" />.
 * Cost: proof size and verification time, which are far above a signature today. A 1.7 MB proof carried as witness data would take about 42% of a block's 4 million weight units, so it would need its own resource rule or a much smaller proof system.
 * Leaves unsolved: P2PK and raw-key outputs with no hidden secret, and owners who lost the secret. BIP 361's authors write that restricting ECC spends would be "at most mildly confiscatory" only if rescue protocols cover the majority of supply, and that this "remains to be seen" <ref name="BIP361" />.
 * Owners: as cited. The underlying dispute is set out in the Legacy Coins subsection below.
+
+===== Example 1e: Bind a PQ Key to an Existing Key =====
+
+* Changes: a new record type. A holder publishes a 132 to 141 byte record that binds an ML-DSA key to an existing secp256k1 key. After binding, every spend needs both signatures. Records and PQ signatures travel in the Taproot annex <ref name="SCHRECK">S. Schreck, [https://groups.google.com/g/bitcoindev/c/unORxLLu0zg Binding post-quantum keys to existing Bitcoin keys, with both signatures required on every spend], bitcoindev, 8 Dec 2026, with paper and test vectors attached.</ref>.
+* Consensus: soft fork. Until one defines the annex, Bitcoin Core treats any annex as non-standard for relay <ref name="CORE-POLICY">Bitcoin Core, [https://github.com/bitcoin/bitcoin/blob/master/src/policy/policy.cpp src/policy/policy.cpp], which rejects annexes "as long as no semantics are defined for them".</ref>, and BIP 341 warns that using the annex early "may lead to PERMANENT FUND LOSS" <ref name="BIP341">[[bip-0341.mediawiki|BIP 341]], Taproot: SegWit version 1 spending rules, footnote on the annex.</ref>.
+* Cost: the author gives 4,365 WU for a one-input, two-output ML-DSA-44 spend against 616 WU for a Taproot key-path spend, and about 46 days of full blocks to bind all 190 million UTXOs. Verification budgets are placeholders.
+* Leaves unsolved: a binding protects a key only if it is buried before secp256k1 keys can be computed. It adds a lattice assumption to every bound output.
+* Owners: Shane Schreck. The post states a pending provisional patent with a free licence for Bitcoin and its test networks <ref name="SCHRECK" />. Reviewers will want to read the licence terms.
 
 ==== Risk 2: Short Exposure While a Spend Is Unconfirmed ====
 
@@ -413,13 +425,37 @@ All of these work today. None needs a soft fork.
 
 This document recommends Example 9a and keeps 9b as the main alternative. The two are not exclusive. Per-algorithm types could sit beside a shared Merkle-root type such as P2MR.
 
+==== Risk 10: Committing to Schemes That Are Not Deployed ====
+
+This is the one risk in this document that loses coins with certainty rather than with some probability.
+
+Some migration plans suggest committing today to a PQ leaf whose opcode, leaf version, parameters or output layout a future soft fork will define. On 8 December, replying to such a plan, Alex wrote: "You can ABSOLUTELY NOT commit to non-deployed OP-codes or schemes!" He warned that coins committed this way "will (most likely) be lost forever". His reason is that the SLH-DSA parameters, any prepended bytes, the opcode number and the shape of P2MR are all unknown until they are deployed on chain <ref name="PJ" />.
+
+Today's rules make this worse than a guess that might miss:
+
+* An undefined tapscript opcode is an OP_SUCCESSx. Any script that contains one passes unconditionally, and BIP 342 calls using one before a soft fork defines it "insecure" and a cause of "fund loss" <ref name="BIP342">[[bip-0342.mediawiki|BIP 342]], Validation of Taproot Scripts, footnote on OP_SUCCESSx.</ref>.
+* A leaf with an unknown leaf version must succeed when spent <ref name="BIP341" />.
+* A payment to an undefined witness version may be burned or left spendable by anyone <ref name="BIP350" />.
+* Bitcoin Core discourages all three in relay policy, but policy does not bind miners <ref name="CORE-POLICY" />.
+
+So a leaf that names a future PQ opcode is spendable by anyone once it is revealed. If the deployed encoding differs from the guess, the leaf also does not do what its owner meant afterwards.
+
+===== Example 10a: Commit Only to Deployed Rules =====
+
+* Changes: wallet behavior. Wallets MUST NOT create, fund or sign for any spending condition that depends on an opcode, leaf version, witness version, signature encoding, parameter set or output layout that is not active on the network. This covers every registry entry, leaf type and scheme in this document until its soft fork activates.
+* Consensus: none. It works today.
+* Cost: users wait for activation instead of positioning early.
+* Leaves unsolved: nothing can be done today inside an output that will be safe against both a quantum attacker and a future encoding change. The safe steps today are those of Examples 1a and 8a.
+* Owners: no proposal needed. The warning is Alex's <ref name="PJ" />. The underlying rules are those of BIP 341, 342 and 350.
+
 ==== Legacy Coins: An Unsettled Dispute ====
 
 Whether consensus should ever restrict spending conditions that are valid today is not settled. This document does not choose. The strongest forms of each position, as their proponents state them, follow.
 
 * For restriction with rescue: unmigrated coins will be stolen and sold, which harms every holder. Restricting ECC spends while offering rescue paths protects owners who still hold a secret. [[bip-0361.mediawiki|BIP 361]] (Jameson Lopp and co-authors) and, for the new output type only, the tripwire design hold this view in different forms <ref name="BIP361" /><ref name="DESIGN" />. In the physical-bitcoin thread, zachdunbar argued that disabling ECC with recovery schemes protects coins, including collectible physical bitcoins <ref name="EDM" />.
-* Against restriction: revoking a valid spending condition is a protocol breach even if it saves more coins than it burns. Whitelisting recovery formats turns consensus into a committee choosing which UTXOs survive. Voluntary PQ outputs leave existing contracts intact. Tad Smith made this argument in reply to zachdunbar in the same thread <ref name="EDM" />. The participant tidwell holds a related view against any subjective disabling step <ref name="D1" />.
+* Against restriction: revoking a valid spending condition is a protocol breach even if it saves more coins than it burns. Whitelisting recovery formats turns consensus into a committee choosing which UTXOs survive. Voluntary PQ outputs leave existing contracts intact. Toocool 4skool made this argument in reply to zachdunbar in the physical-bitcoin thread, and repeated it in the joint-statement thread against sunsets, landmines, collateral auctions and proof-of-work rate limits <ref name="EDM" /><ref name="ML1" />. The participant tidwell holds a related view against any subjective disabling step <ref name="D1" />.
 * Rate limiting as a middle path: Hourglass V2 neither freezes nor allows a fast sell-off <ref name="HG2" />. Its critics say any in-protocol limit on spending is the wrong precedent <ref name="HG2" />.
+* Restriction only on a trigger: ket L proposed deploying legacy-signature restrictions early but activating them only after a minimum migration period of about two to three years and a later signal by 51% of blocks in a 1,008-block window. Erik Aronesty objected that 51% risks a chain split, that only a demonstrated break should count, and that fabricated evidence is "itself an attack surface". He suggested 95%. Ali Sherief asked for a say for users and a five-year minimum. Olli asked for 95% and a way to deactivate <ref name="KETL">ket L, [https://groups.google.com/g/bitcoindev/c/MN0R4KWcp1s Miner-Triggered Post-Quantum Activation with a Minimum Migration Period], bitcoindev, 5 Dec 2026.</ref>.
 
 The ten authors of the 7 December design take no group position on freezing or burning vulnerable coins. They say that disabling P-521 inside the new output type is unrelated to ECC disabling for existing output types <ref name="DESIGN" />.
 
@@ -456,6 +492,8 @@ The ten authors of the 7 December design take no group position on freezing or b
 |-
 | 9a One address type per family || Yes, one per type || About 10 vB per input smaller than 9b || One family per output || Per family || Algorithm visible before spend || Proposed here || Fingerprinting, uses four witness versions
 |-
+| 10a Commit only to deployed rules || No || None || Unchanged || None || None || Follows BIP 341, 342, 350 || Users cannot position early
+|-
 | 9b Shared output type, algorithm in leaf || Depends on output BIP || About 10 vB per input larger than 9a || Several per output || Per leaf || Leaf revealed at spend || Matches 7 Dec design || Leaf-level disabling rules needed
 |}
 
@@ -467,6 +505,7 @@ Under today's rules wallets SHOULD do the following:
 
 # Apply every measure in Example 8a.
 # Sweep coins from P2PK, bare multisig, key-path-only P2TR and reused addresses into fresh P2WPKH or P2WSH outputs, highest value first, as in Example 1a.
+# Never commit coins to an undeployed opcode, leaf version, witness version or scheme, as in Example 10a.
 # Treat PQB, QSB and PQSB as experiments. Wallets SHOULD NOT present them as protection without stating their security level, relay path and audit status.
 
 If a soft fork in the shape of the 7 December design activates, wallets SHOULD do the following:
@@ -514,7 +553,7 @@ The participant tidwell says a subjective disabling decision would turn Bitcoin 
 
 Other replies suggest three leaf worlds (ECC-only, mandatory ECC and ML-DSA hybrid, PQ-only) so that no user relies on one PQ assumption, aliased ECC opcodes so that exposure to a tripwire is opt-in, and composite signatures across several independent PQ families for adversarial diversity. Another participant criticizes P2TRv2 for needing two soft forks <ref name="D1" />.
 
-A separate bitcoindev thread on physical bitcoins and minikeys shows the same split. One participant, zachdunbar, argues that disabling ECC together with recovery schemes protects coins, including collectible physical bitcoins that trade at a premium, and that the ecosystem should show it made its best effort to preserve property rights. A reply argues that calling a disable "protection" does not change its consensus effect, that whitelisting recovery formats such as [[bip-0032.mediawiki|BIP 32]], minikeys and legacy Electrum while invalidating raw random keys turns consensus into a committee choosing which valid UTXOs survive, and that collectible premiums are outside the scope of consensus rules. It adds that revoking valid spending conditions is a protocol breach even if it saves more coins than it burns, and that voluntary PQ outputs leave existing spending contracts intact <ref name="EDM">bitcoindev thread [https://groups.google.com/g/bitcoindev/c/EDM-16MGLRQ Post-quantum spend paths for physical bitcoins (Casascius minikeys)], message of 7 Dec 2026 by zachdunbar and a reply by Tad Smith, as shown in the group's thread listing on 8 Dec 2026.</ref>.
+A separate bitcoindev thread on physical bitcoins and minikeys shows the same split. One participant, zachdunbar, argues that disabling ECC together with recovery schemes protects coins, including collectible physical bitcoins that trade at a premium, and that the ecosystem should show it made its best effort to preserve property rights. Toocool 4skool replies that calling a disable "protection" does not change its consensus effect, that whitelisting recovery formats such as [[bip-0032.mediawiki|BIP 32]], minikeys and legacy Electrum while invalidating raw random keys turns consensus into a committee choosing which valid UTXOs survive, and that collectible premiums are outside the scope of consensus rules. It adds that revoking valid spending conditions is a protocol breach even if it saves more coins than it burns, and that voluntary PQ outputs leave existing spending contracts intact <ref name="EDM">bitcoindev thread [https://groups.google.com/g/bitcoindev/c/EDM-16MGLRQ Post-quantum spend paths for physical bitcoins (Casascius minikeys)], opened by Tad Smith on 6 Dec 2026, with replies by zachdunbar (7 Dec), Toocool 4skool (8 Dec) and Ian Treibick (8 Dec).</ref>.
 
 ==== Relation to This Document ====
 
@@ -580,7 +619,7 @@ This reasoning is the author's own. The arguments against are set out below so t
 
 ==== Activation and Safety ====
 
-[[bip-0350.mediawiki|BIP 350]] says no wallet should create addresses for undefined witness versions, since a payment to one would be burned or left spendable by anyone <ref name="BIP350" />. Wallets MUST NOT create, display or fund an address with these prefixes on mainnet before the corresponding soft fork has activated.
+[[bip-0350.mediawiki|BIP 350]] says no wallet should create addresses for undefined witness versions, since a payment to one would be burned or left spendable by anyone <ref name="BIP350" />. Wallets MUST NOT create, display or fund an address with these prefixes on mainnet before the corresponding soft fork has activated. The registry is a naming proposal. It is not something to commit coins to early, for the reasons in Risk 10.
 
 Allocating witness versions is a consensus decision outside this document. The registry would have to be coordinated with [[bip-0360.mediawiki|BIP 360]], which uses version 2, and with the output type of the 7 December design, which names no version yet <ref name="BIP360" /><ref name="DESIGN" />.
 
@@ -593,6 +632,7 @@ Allocating witness versions is a consensus decision outside this document. The r
 * Other leaves: ECC and hybrid leaves MAY be added for smaller signatures and xpub workflows. A leaf that adds a new computational assumption, such as a lattice scheme, SHOULD be added only if a scheme BIP gives it its own disableable leaf version <ref name="D1" />.
 * Diversification across assumption sets: holders of material value SHOULD NOT rely on a single assumption. With per-family address types, they SHOULD spread holdings across at least two types from different families, for example SHRINCS and ML-DSA. In a shared output type, one output already spans two assumption sets when it carries a hash-based leaf and an ECC or lattice leaf.
 * Rotation: on an L1 or L2 event for a family or leaf type X, mark every address of type X, and every address that depends only on X, deprecated, sweep starting with outputs whose keys are already exposed, and never fund a deprecated address again. Risk 7 gives migration times. Appendix A walks through an example.
+* Deployed rules only: never commit coins to a leaf, opcode, address type or encoding that is not active on the network. See Example 10a.
 * Key-exposure hygiene: follow Example 8a.
 * State: follow Example 4a.
 * Descriptors: descriptors are specified in BIPs 380 to 393 <ref name="README" />. A <code>mr()</code> descriptor for P2MR has been discussed on the list <ref name="PI1" />. This document RECOMMENDS that leaf types and algorithm identifiers travel in a future descriptor extension, proposed separately with the descriptor authors.
@@ -655,7 +695,7 @@ The document changes no consensus rule and is fully backward compatible. Tier 0 
 * Large signatures create denial-of-service risks. See Risk 6.
 * Tier 0 constructions are unaudited. SegWit PQSB defaults to 80 bits of classical forgery security <ref name="PQSB" />.
 * Direct-to-miner submission concentrates trust and censorship power in the pools that accept such transactions.
-* Paying to an undefined witness version burns funds or leaves them anyone-can-spend <ref name="BIP350" />.
+* Paying to an undefined witness version burns funds or leaves them anyone-can-spend <ref name="BIP350" />. A tapscript leaf with an undefined opcode or leaf version is spendable by anyone once revealed <ref name="BIP342" />. Wallets must not commit to any scheme before it is deployed.
 * Per-family address types reveal the family before any spend and make recipients easier to fingerprint.
 * This document does not claim that any quantum or classical break of secp256k1 has occurred. The 7 December design refers to a "claimed" breakthrough. No public evidence was found <ref name="DESIGN" />.
 
@@ -697,6 +737,14 @@ The document does not protect coins that are already exposed and whose owners do
 | Taproot as a commitment scheme || Proof that script-path spends stay secure against quantum attackers || Paper <ref name="RUF25" />
 |-
 | Knowledge-asymmetry recovery || Layered rescue for hashed addresses || Discussion <ref name="KA" />
+|-
+| PQ key binding || ML-DSA key bound to a secp256k1 key, both signatures required, records in the annex || Draft with test vectors, patent pending <ref name="SCHRECK" />
+|-
+| Multi-stage migration with quarantined vaults || Sweep, P2MR, timelocked vaults, batching || Discussion, see Risk 10 <ref name="PJ" />
+|-
+| Miner-triggered restriction || Minimum migration period, then signal-based activation || Discussion <ref name="KETL" />
+|-
+| Provable Address-Control Timestamps || Proof of prior control without key disclosure || Exploratory <ref name="PACT" />
 |-
 | Post-quantum recovery framework, quantum landmines, NAEST || Tadge Dryja, Cory Fields, nazirk || Discussion <ref name="DRYJA" /><ref name="OP434" />
 |-
